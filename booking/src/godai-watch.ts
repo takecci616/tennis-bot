@@ -23,8 +23,9 @@
 import { watchKey, watchClosed, sourceClosed, cancelPaid, transferResultText, MSG_WATCH_AUTH_PAUSED } from '../../lib/godai-transfer.ts';
 import type { WatchSlot } from '../../lib/godai-transfer.ts';
 import type { GodaiTransferResult, GodaiRestTarget, GodaiVacancy } from '../../lib/godai.ts';
+import { buildTransferResultFlex } from './godai-flex.ts';
 import { errorMessage, prop } from './guard.ts';
-import type { Log, TimerHandle, Timers } from './types.ts';
+import type { FlexMessage, Log, TimerHandle, Timers } from './types.ts';
 
 // 9 分おき(2026-12-11)。GODAI のログインは約 10 分で切れる(Pi の記録: 10 分未満の回は使い回せ、10 分を超えた回は全部入り直し)。
 // ぶれ(±30 秒)を足しても 10 分未満に収まる間隔にして、ログインを毎回使い回す
@@ -60,7 +61,7 @@ export function createGodaiWatch({
   fetchVacancies: (months: number) => Promise<GodaiVacancy[]>;
   transfer: (target: GodaiRestTarget, opts: { dryRun: boolean; source?: string | undefined }) => Promise<GodaiTransferResult>;
   drop: (slot: WatchSlot) => Promise<unknown>;
-  notify: (text: string) => unknown;
+  notify: (text: string, card?: FlexMessage | null) => unknown; // card: 振替の結果カード(あればこちらを送る。text は通知用の文字と同じ内容)
   resync?: () => unknown;
   mode?: GodaiWatchMode;
   log?: Log;
@@ -97,8 +98,9 @@ export function createGodaiWatch({
     } catch (e) {
       log(`[振替] 見張りから外せませんでした(この起動のあいだは手を出しません): ${errorMessage(e)}`);
     }
-    const text = transferResultText(status, slot, source, { paid: cancelPaid(slot, now()) });
-    if (text) await Promise.resolve(notify(text)).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
+    const paid = cancelPaid(slot, now());
+    const text = transferResultText(status, slot, source, { paid });
+    if (text) await Promise.resolve(notify(text, buildTransferResultFlex(status, slot, source, { paid }))).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
   }
 
   // ログインできなかった: 見張りを止めて、LINE に 1 通だけ知らせる(止まっている間は runOnce が何もしないので、重ねては送らない)
@@ -177,7 +179,7 @@ export function createGodaiWatch({
       if (result.status === 'dry') {
         // お試し: 見張りは残す(本番に切り替えたら取りに行く)。同じ枠を見回りのたびに知らせないよう、この起動では 1 回だけ
         finished.add(key);
-        await Promise.resolve(notify(transferResultText('dry', slot))).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
+        await Promise.resolve(notify(transferResultText('dry', slot), buildTransferResultFlex('dry', slot))).catch((e: unknown) => log(`[振替] 結果を知らせられませんでした: ${errorMessage(e)}`));
         return 'dry';
       }
       await finish(slot, result.status, result.source);

@@ -443,7 +443,7 @@ if (GODAI_TRANSFER_MODE !== 'off') {
     fetchVacancies: (months) => fetchGodaiVacancies(GODAI_CRED, { ...GODAI_OPTS, months, hold: godaiHold }),
     transfer: (target, { dryRun, source }) => requestGodaiTransfer(GODAI_CRED, target, { ...GODAI_OPTS, dryRun, source }),
     drop: (slot) => dropGodaiWatch(WORKER_URL, SECRET, slot),
-    notify: (text) => lineQueue.send([{ type: 'text', text }], '振替の結果'),
+    notify: (text, card) => lineQueue.send([card ?? { type: 'text', text }], '振替の結果'),
     resync: () => godaiSync?.runOnce(),
     mode: GODAI_TRANSFER_MODE,
     log,

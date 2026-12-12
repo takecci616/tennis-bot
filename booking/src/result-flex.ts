@@ -90,6 +90,9 @@ function row(k: string, v: string | null | undefined, { strong = false, color = 
 // 予約者・日時・公園(どのカードも同じ 3 行)
 const slotRows = (label: string, slot: CardSlot, facility: string | null | undefined): FlexComponent[] => [row('予約者', label, { strong: true }), row('日時', slotText(slot), { strong: true }), row('公園', facility || slot.park, { strong: true })];
 
+// スクールの振替の結果カード(src/godai-flex.ts)も同じ帯・表・色を使う(2026-12-12)
+export const cardParts = { header, body, row, COLOR_OK, COLOR_FAIL, COLOR_ACT, COLOR_REASON };
+
 // 予約結果。成功: 緑の帯 + 予約番号・料金。失敗: 灰の帯 + 理由(赤)。
 //   2026-11-10 に情報量を減らした: 見出しの下の言い直し・取り消し方の案内文・フッターのリンクを外し、予約番号は他の行と同じ大きさに
 //   penalty: 利用日がペナルティ期間(今日+3 日以内。「せってい」の「追加枠」の自動予約)なら、取消にペナルティが付く旨を出す(2026-10-15。10-25 に枠単位へ)

@@ -9,7 +9,7 @@ const VAC = { ...SLOT, getudo: '202610', vacancy: 1 };
 const tick = () => new Promise((r) => setImmediate(r));
 
 function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done', source: '2026-11-18' }], mode = 'on', vacFail = null, dropFail = false } = {}) {
-  const s = { transfers: [], drops: [], notes: [], logs: [], resyncs: 0, vacCalls: [], now: NOW, watch, vacancies, vacFail };
+  const s = { transfers: [], drops: [], notes: [], cards: [], logs: [], resyncs: 0, vacCalls: [], now: NOW, watch, vacancies, vacFail };
   s.w = createGodaiWatch({
     fetchWatch: async () => s.watch,
     fetchVacancies: async (months) => {
@@ -27,7 +27,10 @@ function setup({ watch = [SLOT], vacancies = [VAC], results = [{ status: 'done',
       if (dropFail) throw new Error('HTTP 502');
       s.drops.push(slot);
     },
-    notify: (text) => s.notes.push(text),
+    notify: (text, card) => {
+      s.notes.push(text);
+      s.cards.push(card ?? null);
+    },
     resync: () => {
       s.resyncs += 1;
     },
@@ -60,6 +63,9 @@ test('godai-watch: 空いたら振替 → 見張りから外す → 知らせる
   assert.deepEqual(s.transfers, [[{ date: '2026-12-25', course: '5345', getudo: '202610' }, { dryRun: false }]]);
   assert.deepEqual(s.drops, [SLOT]);
   assert.match(s.notes[0], /振り替えたッポ\n12\/25\(金\) 20:25 金N2C\n振替元は 11\/18\(水\) のお休みの分/);
+  // 結果はカード(Flex)で送る。文字は通知用(2026-12-12)
+  assert.equal(s.cards[0].type, 'flex');
+  assert.equal(s.cards[0].contents.header.contents[0].text, '🔁 振替が完了だッポー！');
   await tick();
   assert.equal(s.resyncs, 1);
   assert.deepEqual(s.vacCalls, [1], '12 月の枠だけなら 1 か月ぶん');
@@ -119,6 +125,8 @@ test('godai-watch: dry は確認画面までを 1 回だけ試し、見張りは
   assert.equal(await auth.w.runOnce(), 'paused');
   assert.equal(auth.notes.length, 1, '止めたことを LINE に 1 通だけ知らせる');
   assert.match(auth.notes[0], /ログインできなかったッポ… 振替の見張りを 24 時間止めるッポ/);
+  assert.equal(auth.cards[0], null, '止めた知らせは文字だけ');
+  assert.equal(dry.cards[0].type, 'flex', 'お試しの結果もカード');
   auth.now += 25 * 3600000;
   auth.vacFail = null;
   assert.equal(await auth.w.runOnce(), 'done');

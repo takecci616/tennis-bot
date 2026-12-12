@@ -99,7 +99,7 @@ export function watchSlotText(s: WatchSlot): string {
   return restSlotText({ date: s.date, start: s.start, name: s.coach || s.name });
 }
 
-const shortDate = (iso: string): string => restSlotText({ date: iso, start: '', name: '' }).trim();
+export const shortDate = (iso: string): string => restSlotText({ date: iso, start: '', name: '' }).trim();
 
 // Pi が振替を試みた結果(requestGodaiTransfer の status)→ LINE に知らせる文面。知らせない結果は ''
 export function transferResultText(status: string, s: WatchSlot, source = '', { paid = false }: { paid?: boolean } = {}): string {

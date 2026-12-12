@@ -34,6 +34,11 @@ test('godai-rest(Pi): 「はい」→ そのコマを 1 回だけ頼み、でき
   const r = await s.run(yes());
   assert.equal(r.status, 'done');
   assert.match(r.reply.text, /お休みにしたッポ\n12\/23\(水\) 20:25 水N2C/);
+  // 結果カードと結果の種類も添える(2026-12-13。Worker がコーチ名入りで作り直す。後追いの push はこのカードをそのまま送る)
+  assert.equal(r.reply.result, 'done');
+  assert.equal(r.reply.flex.type, 'flex');
+  assert.equal(r.reply.flex.contents.header.contents[0].text, '🛌 お休みにしたッポ');
+  assert.deepEqual(r.reply.flex.contents.body.contents.map((c) => c.contents.map((t) => t.text)), [['日時', '12/23(水) 20:25'], ['コース', '水N2C']]);
   assert.deepEqual(s.calls, [[{ date: '2026-12-23', course: '3345', getudo: '202610' }, { dryRun: false }]]);
   await tick();
   assert.equal(s.resyncs(), 1);

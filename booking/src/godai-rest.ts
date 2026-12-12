@@ -17,12 +17,14 @@
 import { parseRestData, restClosed, restResultText, restSlotText } from '../../lib/godai-rest.ts';
 import type { GodaiRestResult, GodaiRestTarget } from '../../lib/godai.ts';
 import { errorMessage, prop } from './guard.ts';
-import type { Log } from './types.ts';
+import { buildRestResultFlex } from '../../lib/godai-rest-flex.ts';
+import type { FlexMessage, Log } from './types.ts';
 
 export type GodaiRestMode = 'on' | 'dry' | 'off';
 export interface GodaiRestReply {
   status: string;
-  reply: { text: string } | null;
+  // text: 通知用の文字 / flex: 結果カード / result: 結果の種類(Worker がコーチ名入りのカードに作り直すのに使う。2026-12-13)
+  reply: { text: string; flex: FlexMessage; result: string } | null;
 }
 
 export function createGodaiRest({
@@ -46,7 +48,7 @@ export function createGodaiRest({
       return { status: 'invalid', reply: null };
     }
     const slot = restSlotText(token);
-    const reply = (status: string): GodaiRestReply => ({ status, reply: { text: restResultText(status, token) } });
+    const reply = (status: string): GodaiRestReply => ({ status, reply: { text: restResultText(status, token), flex: buildRestResultFlex(status, token), result: status } });
     if (mode === 'off') return reply('off');
     if (restClosed(token, now())) return reply('closed');
     let result: GodaiRestResult;

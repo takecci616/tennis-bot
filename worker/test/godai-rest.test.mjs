@@ -1,5 +1,6 @@
 // GODAI のお休み(LINE の「おやすみ」)。KV・Pi への中継は偽物
 import { test } from 'node:test';
+import { buildRestResultFlex } from '../../lib/godai-rest-flex.ts';
 import assert from 'node:assert/strict';
 import { buildRestListReply, handleRestPostback, saveGodaiLessons, loadGodaiLessons, REST_NO, MSG_REST_NO_DATA, MSG_REST_EMPTY, MSG_REST_EXPIRED, MSG_REST_DECLINED, MSG_REST_PENDING, MSG_REST_LOST, MSG_REST_OFFLINE, MSG_REST_UNAVAILABLE } from '../src/godai-rest.ts';
 import { buildPostbackReply } from '../src/index.ts';
@@ -79,6 +80,35 @@ test('godai-rest: 行をタップ → 確認カード →「はい」で Pi に�
   assert.deepEqual(await via({ status: 'lost' }), { text: MSG_REST_LOST });
   assert.deepEqual(await via({ status: 'offline' }), { text: MSG_REST_OFFLINE });
   assert.match((await via({ status: 'done' })).text, /お休みにできなかったッポ/);
+  assert.equal((await via({ status: 'done' })).flex.contents.header.contents[0].text, '🛌 お休みにできなかったッポ…', '返信が空でもカードで返す');
+});
+
+test('godai-rest: 「はい」の結果はカードで返す。Pi が結果の種類を添えていれば、コーチ名入りで作り直す(2026-12-13)', async () => {
+  const env = makeEnv();
+  await saveGodaiLessons(env, 'A', LESSONS.map((l) => (l.date === '2026-12-16' ? { ...l, coach: '山田 太郎' } : l)), NOW);
+  const pick = rowsOf((await buildRestListReply(env, { now: NOW })).flex)[1].action.data;
+  const yes = (await handleRestPostback(env, pick, { now: NOW, relay: async () => ({ status: 'offline' }) })).flex.contents.footer.contents[0].action.data;
+  const via = (r) => handleRestPostback(env, yes, { now: NOW, relay: async () => r });
+  const rows = (m) => m.contents.body.contents.filter((c) => c.layout === 'horizontal').map((r) => r.contents.map((t) => t.text));
+  const done = await via({ status: 'done', reply: { text: 'Pi の文字' }, result: 'done' });
+  assert.equal(done.text, 'Pi の文字');
+  assert.equal(done.flex.contents.header.backgroundColor, '#15803D');
+  assert.equal(done.flex.contents.header.contents[0].text, '🛌 お休みにしたッポ');
+  assert.deepEqual(rows(done.flex), [['日時', '12/16(水) 20:25'], ['コーチ', '山田 太郎']]);
+  assert.match(done.flex.altText, /お休みにしたッポ \/ 12\/16\(水\) 20:25 水N2C/);
+  // うまくいかなかった結果は灰の帯 + 赤い理由 + お願い
+  const late = await via({ status: 'done', reply: { text: 'x' }, result: 'no_button' });
+  assert.equal(late.flex.contents.header.backgroundColor, '#6B7280');
+  assert.deepEqual(rows(late.flex).at(-1), ['理由', '締切を過ぎたかもしれないッポ']);
+  assert.equal(late.flex.contents.body.contents.at(-1).contents[0].text, 'スクールに電話で連絡してほしいクル');
+  // 確かめが要る結果は琥珀
+  assert.equal((await via({ status: 'done', reply: { text: 'x' }, result: 'unknown' })).flex.contents.header.backgroundColor, '#9A3412');
+  // 結果の種類が無い(古い Pi)なら、Pi の返信をそのまま
+  assert.deepEqual(await via({ status: 'done', reply: { text: 'そのまま' } }), { text: 'そのまま' });
+  // 締切のお断りも同じカード(理由と、電話のお願い)
+  const closed = buildRestResultFlex('closed', LESSONS[2], '山田 太郎');
+  assert.deepEqual(rows(closed).at(-1), ['理由', '締切(開始の 30 分前)を過ぎているッポ']);
+  assert.equal(closed.contents.body.contents.at(-1).contents[0].text, 'スクールに電話で連絡してほしいクル');
 });
 
 test('godai-rest: 署名が違う・期限切れ・締切後は Pi に頼まない', async () => {

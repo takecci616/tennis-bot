@@ -42,7 +42,7 @@ export interface BookStartResult {
 }
 
 // 取消を Pi に頼んだ結果(下の relayCancelToPi の説明を参照)。done でも、返信の形が違えば reply は無い
-export type CancelRelayResult = { status: 'done'; reply?: Reply } | { status: 'pending' } | { status: 'lost' } | { status: 'offline' };
+export type CancelRelayResult = { status: 'done'; reply?: Reply; result?: string } | { status: 'pending' } | { status: 'lost' } | { status: 'offline' };
 
 const KV_KEY = 'booking_url';
 // PC(トンネル)へ中継するパス。これ以外(/webhook など)は触らない。/book は中継しない(下の handleBooking で 410 を返す)
@@ -336,7 +336,9 @@ async function relayToPi(env: Env, path: '/cancel' | '/reservations' | '/godai-r
       const json: unknown = await res.json().catch(() => ({}));
       if (prop(json, 'status') === 'done' && prop(json, 'reply')) {
         const reply = readReply(prop(json, 'reply'));
-        return reply ? { status: 'done', reply } : { status: 'done' };
+        // result: 結果の種類(GODAI のお休みだけ。Pi が reply に添える。godai-rest.ts がカードを作り直すのに使う)
+        const result: unknown = prop(prop(json, 'reply'), 'result');
+        return reply ? { status: 'done', reply, ...(typeof result === 'string' ? { result: result.slice(0, 40) } : {}) } : { status: 'done' };
       }
       if (prop(json, 'status') === 'pending') return { status: 'pending' };
       return { status: 'lost' };

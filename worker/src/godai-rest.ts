@@ -12,6 +12,7 @@
 // ============================================================
 import { REST_PREFIX, REST_COMMAND_TEXT, restBody, parseRestData, restClosed, restSlotText, restResultText } from '../../lib/godai-rest.ts';
 import type { RestData, RestLesson } from '../../lib/godai-rest.ts';
+import { buildRestResultFlex } from '../../lib/godai-rest-flex.ts';
 import { coachShown } from '../../lib/godai-transfer.ts';
 import { signShort, verifyShort } from './cancel-token.ts';
 import { groupByDate, header, tableRow, tableBody } from './flex.ts';
@@ -191,23 +192,28 @@ export async function handleRestPostback(env: Env, data: string, { now = Date.no
     return null;
   }
   if (token.exp * 1000 < now) return { text: MSG_REST_EXPIRED };
-  if (restClosed(token, now)) return { text: restResultText('closed', token) };
+  // コーチ名は控え(KV)から(ボタンの data には入れていない。無ければカードはコース名で代える)
+  const coachOf = async (): Promise<string> => (await loadGodaiLessons(env, REST_PERSON).catch(() => null))?.lessons.find((l) => l.date === token.date && l.course === token.course)?.coach ?? '';
+  const result = async (status: string): Promise<Reply> => ({ text: restResultText(status, token), flex: buildRestResultFlex(status, token, await coachOf()) });
+  if (restClosed(token, now)) return result('closed');
 
   // 1 段階目: 確認カード(GODAI には行かない)
   if (token.kind === 'c') {
     const yesData = await signShort(env.BOOKING_SIGNING_SECRET, restBody('y', token, Math.floor(now / 1000) + REST_CONFIRM_TTL_SEC));
     console.log(`[rest] 確認カード: ${restSlotText(token)}`);
-    // コーチ名は控え(KV)から(ボタンの data には入れていない。無くても確認は出す)
-    const stored = await loadGodaiLessons(env, REST_PERSON).catch(() => null);
-    const coach = stored?.lessons.find((l) => l.date === token.date && l.course === token.course)?.coach ?? '';
-    return { flex: buildRestConfirmFlex(token, yesData, coach), text: 'お休みの確認カードを表示できなかったッポ… 「おやすみ」からやり直してほしいクル' };
+    return { flex: buildRestConfirmFlex(token, yesData, await coachOf()), text: 'お休みの確認カードを表示できなかったッポ… 「おやすみ」からやり直してほしいクル' };
   }
 
   // 2 段階目: Pi に頼む
   const started = Date.now();
   const relayed = await relay(env, data);
   console.log(`[rest] Pi に依頼: ${relayed.status}: ${restSlotText(token)} (${Date.now() - started}ms)`);
-  if (relayed.status === 'done') return relayed.reply?.text ? relayed.reply : { text: restResultText('failed', token) };
+  // 結果はカードで返す(2026-12-13)。Pi が結果の種類を添えていれば、コーチ名入りで作り直す。
+  // 添えていなければ(古い Pi)Pi の返信をそのまま。返信が空なら「できなかった」
+  if (relayed.status === 'done') {
+    if (relayed.result) return { ...(await result(relayed.result)), ...(relayed.reply?.text ? { text: relayed.reply.text } : {}) };
+    return relayed.reply?.text ? relayed.reply : result('failed');
+  }
   if (relayed.status === 'pending') return { text: MSG_REST_PENDING };
   if (relayed.status === 'lost') return { text: MSG_REST_LOST };
   return { text: MSG_REST_OFFLINE };

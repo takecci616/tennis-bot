@@ -10,7 +10,7 @@
 //   fetchAutoState(base, secret)            GET  /auto/state     → { alive, active, lastSeenAt, dates, slots } | null(失敗)
 //   sendHeartbeat(base, secret, payload)    POST /auto/heartbeat → { dates, slots }(除外一覧を返す)。失敗は throw
 //   addExcludedSlots(base, secret, slots)   POST /auto/exclusions { addSlots }。失敗は throw
-//   dropAllowedSlots(base, secret, slots)   POST /auto/exclusions { dropAllowSlots: [{ date }] }。予約が取れた日の「追加枠」を全部消す(2026-10-25。11-03 に日時 → 日に)
+//   dropAllowedSlots(base, secret, slots)   POST /auto/exclusions { dropAllowSlots: [{ date, person }] }。予約が取れた日の、その名義の「追加枠」を全部消す(2026-10-25。11-03 に日時 → 日に。12-15 に名義ごとに)
 //   fetchTennisbearPlans(base, secret, person) POST /auto/tennisbear { person } → { configured, events:[{ date, start, end, park, facility, source }] }。
 //                                           Pi が予約直前に「隣の時間帯に別の場所の予定が無いか」を見るのに使う(2026-09-24)。失敗は throw
 //   triggerCalendarSync(base, secret, person, { dryRun }) POST /auto/calendar-sync { person, dryRun, reason } → 同期の結果(人ごとの件数)。
@@ -111,7 +111,7 @@ function addExcludedSlots(base: string, secret: string, slots: SlotRef[]): Promi
   return call(base, secret, 'POST', '/auto/exclusions', { addSlots: slots });
 }
 
-function dropAllowedSlots(base: string, secret: string, slots: { date: string }[]): Promise<unknown> {
+function dropAllowedSlots(base: string, secret: string, slots: { date: string; person?: string }[]): Promise<unknown> {
   return call(base, secret, 'POST', '/auto/exclusions', { dropAllowSlots: slots });
 }
 

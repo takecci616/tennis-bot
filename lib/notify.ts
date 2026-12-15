@@ -120,7 +120,7 @@ function bookingButtons(slot: Slot, cfg: BookingConfig): FlexButton[] {
 }
 
 // 予約者ごとのボタン色(押し間違い防止。A=LINE 緑、B=青)
-const PERSON_COLORS: Record<Person, string> = { A: '#15803D', B: '#2563EB' }; // A の緑は白文字が読める濃さに(以前の #06C755 はコントラスト 2.26)
+const PERSON_COLORS: Record<Person, string> = { A: '#15803D', B: '#2563EB', C: '#7C3AED' }; // A の緑は白文字が読める濃さに(以前の #06C755 はコントラスト 2.26)
 // 1通(1バブル)に載せる枠数の上限(読みやすさの都合。12件を超える分は続きの通へ)
 // ※LINEのFlex Messageはバブルあたり30KBの制限(以前は10KB)。予約ボタン付きは1件あたり約1.5KB(A/B 2つ)なので
 //   12件で約20KBに収まる。buildFlexMessages() が実サイズも測り、超えるときは1通の件数を減らして続きの通

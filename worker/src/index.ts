@@ -39,6 +39,7 @@
 //   LINE_GROUP_ID              受け付けるグループのID(C〜)
 //   SITE_USER_A / SITE_PASS_A / LABEL_A   Aの利用者番号・パスワード・表示名
 //   SITE_USER_B / SITE_PASS_B / LABEL_B   Bの同上(未登録なら A だけで動く)
+//   LABEL_C                                C の呼び名(追加枠の名義の表示だけ。無ければ「C」。C の利用者情報は Pi の .env だけ)
 //   TB_EMAIL_A / TB_PASS_A                 A のテニスベアのメールアドレス・パスワード(フェーズ5。未登録なら黙って飛ばす)
 //   TB_EMAIL_B / TB_PASS_B                 B の同上
 //   BOOKING_SIGNING_SECRET     「予約」ボタン(フェーズ2)・「キャンセル」ボタン(フェーズ1.6)・利用者カードの画像URL(フェーズ7)の署名鍵。KV BOOKING_KV も必要(wrangler.toml)

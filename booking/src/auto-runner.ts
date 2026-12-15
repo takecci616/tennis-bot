@@ -71,7 +71,7 @@ import { AUTO_BOOKING, PARKS } from '../../lib/config.ts';
 import { scrapeAvailability, createPersistentScraper, createListScraper } from '../../lib/scrape.ts';
 import { isTargetSlot } from '../../lib/filter.ts';
 import { jstTodayIso, jstEndOfDaySec, jstHHMM, daysBetween } from '../../lib/date.ts';
-import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, pickConflictVictims, personFor } from '../../lib/auto-rules.ts';
+import { slotKey, parkOf, planAutoBooking, classifySlot, isFreeCancelLastDay, isPenaltyPeriod, startHHMM, findPlaceConflict, maxPerDayFor, pickUpgradeVictim, pickConflictVictims, personFor, allowPersonOf, isGuestPerson } from '../../lib/auto-rules.ts';
 import { errorMessage, isArrayOf, isExclusionSlot, isPerson, isSlotArray, isString, isUnknownArray, parseJson, prop, str, toError } from './guard.ts';
 import type { CancelResponse, Person, PollScheduleRow, SiteError, Slot, SlotList, SlotRef } from '../../lib/types.ts';
 import type {
@@ -512,7 +512,8 @@ export function createAutoRunner({
         const allowSlots = isUnknownArray(rawAllow) ? rawAllow : [];
         // 中身の形が違えば下の catch へ(Worker に繋がらなかったときと同じ: 直近の除外一覧で続ける)
         if (!isArrayOf(dates, isString) || !isArrayOf(slots, isExclusionSlot) || !isArrayOf(allowSlots, isExclusionSlot)) throw new Error('除外一覧の形が想定外です');
-        const changed = !exclusions || JSON.stringify([dates, slots.map(slotKey), allowSlots.map(slotKey)]) !== JSON.stringify([exclusions.dates, exclusions.slots.map(slotKey), exclusions.allowSlots.map(slotKey)]);
+        const allowKeys = (list: SlotRef[]): string[] => list.map((a) => `${slotKey(a)}|${a.person ?? ''}`); // 名義の付け替えも変化に数える(2026-12-15)
+        const changed = !exclusions || JSON.stringify([dates, slots.map(slotKey), allowKeys(allowSlots)]) !== JSON.stringify([exclusions.dates, exclusions.slots.map(slotKey), allowKeys(exclusions.allowSlots)]);
         const before = new Set((exclusions?.allowSlots || []).map(slotKey));
         for (const k of allowSlots.map(slotKey)) if (!before.has(k)) freshAllowKeys.add(k);
         exclusions = { dates, slots, allowSlots, at: now() };
@@ -684,10 +685,12 @@ export function createAutoRunner({
       }
 
       let planned = 0;
-      for (const [, found] of byDate) {
+      // 同じ日でも、追加枠で名義を選んだ枠は別の名義になる(2026-12-15)ので、日 × 名義ごとに見る
+      const groups = [...byDate.values()].flatMap((found) => [...new Set(found.map((c) => c.person))].map((p) => found.filter((c) => c.person === p)));
+      for (const found of groups) {
         const cands: Candidate[] = found; // 下で記録用の時刻(seenAt など)を書き足す
         const person = cands[0]?.person;
-        if (!person) continue; // 候補が 1 件も無い日は planAutoBooking が作らない
+        if (!person) continue; // 候補が 1 件も無い組は作らない
         const creds = credentialsFor(person);
         if (!creds) {
           for (const c of cands) {
@@ -789,8 +792,19 @@ export function createAutoRunner({
     }
     // 追加枠(「せってい」で場所と時間を本人が指定した枠。again.allowed)は、1 日の上限・テニスベアの予定・接する別の場所の予約の判定を
     // 掛けない(2026-11-03 本人指示)。時間が重なる都の予約だけは予約直前の一覧で見る(選ぶ時点で予約済みの時間は Worker が出さないので通常は当たらない)
+    // 行列で待つ間に、追加枠の名義が付け替えられていたら取らない(次の照会で新しい名義の候補として拾い直す。2026-12-15)
+    if ((again.person ?? personFor(c.date)) !== c.person) {
+      log(`見送り(予約直前の再判定): ${describe(c)} (追加枠の名義が ${c.person} から ${again.person ?? personFor(c.date)} に変わったため)`);
+      attempt(c, 'skipped_person_changed', '追加枠の名義が変わったため');
+      state.save();
+      return { status: 'skipped', message: '追加枠の名義が変わったため' };
+    }
     const allowed = !!again.allowed;
     if (allowed) log(`追加枠なので 1 日の上限・場所の判定は掛けません: ${describe(c)}`);
+    // 別名義(追加枠で普段と違う名義を選んだ枠。2026-12-15)。手元の予約一覧・控え(own)・1 日の件数の記憶・カレンダー同期・取消ボタンの外に置く。
+    // 手元にその名義の一覧が無いので、予約の前にサイトの一覧で時間の重なりを見る(予約前の一覧を省かない)
+    const guest = allowed && isGuestPerson(c.person, c.date);
+    if (guest) log(`別名義(${c.person})の追加枠: 予約前にその名義の一覧で重なりを見ます。手元の予約一覧・1 日の上限・取消ボタンの外に置きます`);
     const maxDay = maxPerDayFor(c.date); // 平日 1 件・土日祝 2 件(2026-11-21)
     // 乗り換え: 手元の予約一覧で、その日が上限まで埋まっている・候補とぶつかる予約がある、のどちらでも、取り消せる下位の公園の予約があれば
     // 候補を先に予約してからその予約を取り消す。victims = 取り消す予約(無ければ従来どおり上限・ぶつかりで見送り)
@@ -851,7 +865,7 @@ export function createAutoRunner({
     }
     // 手元の予約一覧が使えるなら、予約の前にサイトで一覧を見るのを省く(skipList)。重なり・隣の時間帯の別の公園の判定も手元の一覧で先に行う
     // (上限 1 件のうちは上の件数の判定が先に当たる。追加枠は時間が重なる予約だけ見る)。成立の後に一覧を見て答え合わせをする(下の reservationsAfter)
-    const skipList = skipListCheck && !!local;
+    const skipList = skipListCheck && !!local && !guest;
     if (skipList && local) {
       const mine = [...mineLocal.filter((r) => !isVictim(r)), ...(crossFrom ? crossPeerDay(c, local, mineLocal) : [])]; // 乗り換えで取り消す予約とは、ぶつかってもよい
       const conflict = findPlaceConflict(c, mine, { overlapOnly: allowed });
@@ -942,7 +956,7 @@ export function createAutoRunner({
     } else if (ok && skipList) {
       log('  予約後の一覧が取れなかったため、答え合わせは次の取り直し(1 時間ごと)に任せます');
     }
-    if (listCount != null && !crossFrom) dayRemaining.set(c.date, { remaining: maxDay - listCount - (ok ? 1 : 0), at: now() }); // 追加枠の成立で負になることがある(その日の普段の枠は capped)
+    if (listCount != null && !crossFrom && !guest) dayRemaining.set(c.date, { remaining: maxDay - listCount - (ok ? 1 : 0), at: now() }); // 追加枠の成立で負になることがある(その日の普段の枠は capped)
     if (result.status === 'auth_error') {
       const first = !authFailedAt.has(c.person) || now() - (authFailedAt.get(c.person) ?? 0) >= AUTH_PAUSE_MS;
       authFailedAt.set(c.person, now());
@@ -965,12 +979,13 @@ export function createAutoRunner({
       // 成立した候補の開始時刻は必ず数値(reserve() が確かめている)なので、どちらも "HH:MM" になる
       const start = startHHMM(c.startHour) ?? '';
       const end = startHHMM(Number(c.startHour) + 2) ?? '';
-      state.addOwn({ key, person: c.person, id: result.reservationNo || '', date: c.date, start, end, park: c.park, facility: park?.name || c.facility });
+      // 別名義の予約は控えにも手元の一覧にも入れない(その名義の一覧は取り直さないので、「消えた」「食い違い」と読んでしまう)
+      if (!guest) state.addOwn({ key, person: c.person, id: result.reservationNo || '', date: c.date, start, end, park: c.park, facility: park?.name || c.facility });
       // 手元の予約一覧にもその場で足す(次の取り直しを待たずに、同じ日の枠をログインせずに見送れる)。予約後の一覧で入れ替え済みなら重ねない
-      if (siteList && !(siteList.byPerson[c.person] || []).some((r) => r.date === c.date && r.start === start && String(r.park ?? '') === String(c.park))) {
+      if (!guest && siteList && !(siteList.byPerson[c.person] || []).some((r) => r.date === c.date && r.start === start && String(r.park ?? '') === String(c.park))) {
         (siteList.byPerson[c.person] ||= []).push({ date: c.date, start, end, park: c.park, facility: park?.name || '', addedAt: now() });
       }
-      await dropAllowedSlotsAt(c.date);
+      await dropAllowedSlotsAt(c.date, c.person);
       // 乗り換え: 予約が取れたので、優先順の低い方の予約を取り消す(カレンダーの同期より先に)。2 件あれば順に
       // 件数の記憶: 名義を替えたときは 1 件目は「1 件取って 1 件消した」ので数えない
       const swaps: { ok: boolean; name: string; owner: Person | null }[] = [];
@@ -979,7 +994,7 @@ export function createAutoRunner({
         swaps.push({ ...(await cancelVictim(c, v, { cross: !!crossFrom, adjust: !(crossFrom && i === 0) })), owner: owner === 'A' || owner === 'B' ? owner : null });
       }
       // フェーズ11: その人の Google カレンダーの同期を Worker に頼む(待たない。配線が無ければ何もしない)。名義を替えた乗り換えは取り消した側も
-      if (typeof worker.calendarSync === 'function') {
+      if (typeof worker.calendarSync === 'function' && !guest) {
         try {
           worker.calendarSync(c.person);
           for (const p of new Set(swaps.flatMap((x) => (x.ok && x.owner && x.owner !== c.person ? [x.owner] : [])))) worker.calendarSync(p);
@@ -988,7 +1003,7 @@ export function createAutoRunner({
         }
       }
       let cancelData = null;
-      if (isFreeCancelLastDay(c.date, today) && result.reservationNo && signingSecret) {
+      if (!guest && isFreeCancelLastDay(c.date, today) && result.reservationNo && signingSecret) {
         try {
           cancelData = signCancelToken(signingSecret, {
             kind: 'c',
@@ -1147,14 +1162,16 @@ export function createAutoRunner({
   // 取れなければ直近 TB_PLANS_STALE_MAX_MS 以内の結果で代用し、それも無ければ null(呼び出し側は見送る)。
   // 予約が取れた日の「追加枠」を、公園・時間帯を問わず全部消す(同じ日は 1 件取れたら残りは取らない。2026-11-03 本人指示。
   // 10-25〜11-03 は同じ日時だけだった)。手元の写しからも外し、Worker にも頼む(失敗しても次の heartbeat で写しは戻るだけ。Worker 側は残るので手で「解除」)
-  async function dropAllowedSlotsAt(date: string): Promise<void> {
-    const hit = (exclusions?.allowSlots || []).filter((a) => a.date === date);
+  //   名義ごとに数える(2026-12-15): 取れた名義の追加枠だけを消す(別名義の枠は残る)
+  async function dropAllowedSlotsAt(date: string, person: Person): Promise<void> {
+    const mine = (a: SlotRef): boolean => a.date === date && allowPersonOf({ date: a.date, person: a.person }) === person;
+    const hit = (exclusions?.allowSlots || []).filter(mine);
     if (!exclusions || !hit.length) return;
-    exclusions.allowSlots = exclusions.allowSlots.filter((a) => a.date !== date);
-    log(`予約が取れたので同じ日の追加枠を全部消します: ${hit.map((a) => `${a.start} ${a.facility || a.park}`).join('・')} (${date})`);
+    exclusions.allowSlots = exclusions.allowSlots.filter((a) => !mine(a));
+    log(`予約が取れたので同じ日の ${person} の追加枠を全部消します: ${hit.map((a) => `${a.start} ${a.facility || a.park}`).join('・')} (${date})`);
     if (typeof worker.dropAllowedSlots !== 'function') return;
     try {
-      await worker.dropAllowedSlots([{ date }]);
+      await worker.dropAllowedSlots([{ date, person }]);
     } catch (e) {
       log(`追加枠の削除を Worker に頼めませんでした(「せってい」で手で解除してください): ${errorMessage(e)}`);
     }

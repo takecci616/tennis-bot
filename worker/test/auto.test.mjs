@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   handleAuto, verifyAutoRequest, pruneExclusions, addExcludedSlots, loadExclusions, autoStatus, signAutoData, verifyAutoData,
   buildAutoSettingsReply, handleAutoPostback, slotKeyOf, ALIVE_WITHIN_MS, MSG_AUTO_EXPIRED, MSG_AUTO_BAD_DATE, AUTO_COMMAND_TEXT,
-  MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlot, addExcludedDate, dropAllowedSlotsAt,
+  MSG_AUTO_BAD_SLOT, START_HOURS, hoursRangeText, addAllowedSlot, addAllowedSlots, addExcludedDate, dropAllowedSlotsAt,
 } from '../src/auto.ts';
 import { buildPostbackReply, cancelForLine } from '../src/index.ts';
 import { relayCancelToPi, relayReservationsToPi } from '../src/booking.ts';
@@ -434,11 +434,11 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   assert.ok(t1.includes('9/16(水)'));
   assert.ok(t1.some((s) => s.includes('ペナルティ期間')), '+2 日なので警告');
   const HOURS = ['9:00〜11:00', '11:00〜13:00', '13:00〜15:00', '15:00〜17:00', '17:00〜19:00', '19:00〜21:00'];
-  const PARKS = ['猿江恩賜公園', '亀戸中央公園', '木場公園', '大島小松川公園']; // 公園コードの昇順(1040・1050・1060・1160)
+  const PARKS = ['猿江恩賜公園', '亀戸中央公園', '木場公園', '大島小松川公園', 'ゆう', 'B', 'C']; // 公園コードの昇順(1040・1050・1060・1160)。続けて名義 3 つ(2026-12-15)
   const pb = (r) => actions(r.flex.contents).filter((a) => a.type === 'postback');
   const acts1 = pb(r1);
   assert.deepEqual(acts1.map((a) => a.label), [...HOURS, ...PARKS], '「決定」はまだ無い');
-  assert.deepEqual(await verifyAutoData(SECRET, acts1[2].data, NOW).then((x) => [x.kind, x.value]), ['t', '0_20260916_13_0']);
+  assert.deepEqual(await verifyAutoData(SECRET, acts1[2].data, NOW).then((x) => [x.kind, x.value]), ['t', '0_20260916_13_0_A']);
   assert.equal(acts1[2].displayText, undefined, '切り替えはチャットに何も残さない');
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
   assert.match(r1.text, /いま選んでいる: なし/);
@@ -448,8 +448,8 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   const acts2 = pb(r2);
   assert.deepEqual(acts2.map((a) => a.label), [...HOURS, ...PARKS]);
   assert.ok(texts(r2.flex.contents).includes('時間帯とコートを 1 つ以上ずつ選ぶと「決定」が出るッポ'));
-  assert.equal((await verifyAutoData(SECRET, acts2[3].data, NOW)).value, '0_20260916_13-15_0');
-  assert.equal((await verifyAutoData(SECRET, acts2[7].data, NOW)).value, '1050_20260916_13_0');
+  assert.equal((await verifyAutoData(SECRET, acts2[3].data, NOW)).value, '0_20260916_13-15_0_A');
+  assert.equal((await verifyAutoData(SECRET, acts2[7].data, NOW)).value, '1050_20260916_13_0_A');
   // 15:00 → 亀戸 → 大島 の順に押す → 「決定(4 枠)」(2 時間帯 × 2 コート)。まだ KV には書かない
   const r3 = await buildPostbackReply(env, acts2[3].data, { now: NOW });
   const r4 = await buildPostbackReply(env, pb(r3)[7].data, { now: NOW });
@@ -458,8 +458,8 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   assert.ok(texts(r5.flex.contents).includes('決定(4 枠)'));
   const acts5 = pb(r5);
   assert.deepEqual(acts5.map((a) => a.label), [...HOURS, ...PARKS, '決定']);
-  const confirm = acts5[10];
-  assert.deepEqual(await verifyAutoData(SECRET, confirm.data, NOW).then((x) => [x.kind, x.value]), ['c', '1050-1160_20260916_13-15_0']);
+  const confirm = acts5[13];
+  assert.deepEqual(await verifyAutoData(SECRET, confirm.data, NOW).then((x) => [x.kind, x.value]), ['c', '1050-1160_20260916_13-15_0_A']);
   assert.match(confirm.displayText, /13:00〜15:00・15:00〜17:00 亀戸中央公園・大島小松川公園 を追加枠に/);
   assert.match(r5.text, /✓13:00〜15:00 ✓15:00〜17:00/);
   assert.match(r5.text, /いま選んでいる: 4 枠/);
@@ -467,7 +467,7 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   // 13:00 をもう一度押すと外れて「決定(2 枠)」。15:00 も外すと時間帯なしで「決定」が消える
   const r6 = await buildPostbackReply(env, acts5[2].data, { now: NOW });
   assert.ok(texts(r6.flex.contents).includes('決定(2 枠)'));
-  assert.equal((await verifyAutoData(SECRET, pb(r6)[10].data, NOW)).value, '1050-1160_20260916_15_0');
+  assert.equal((await verifyAutoData(SECRET, pb(r6)[13].data, NOW)).value, '1050-1160_20260916_15_0_A');
   const r6b = await buildPostbackReply(env, pb(r6)[3].data, { now: NOW });
   assert.ok(!texts(r6b.flex.contents).some((s) => s.startsWith('決定(')));
 
@@ -545,14 +545,14 @@ test('追加枠(2026-10-25): 日付ピッカー(b)→ 時間帯とコートを�
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
 });
 
-test('追加枠(2026-11-03): 日を選ぶと A・B の都の予約一覧を見て、既に予約がある時間帯は押せない「予約済み」の行にする。以後のカードはその情報を持ち回り、決定でも選べない。一覧が取れなければ注意を添えて全部出す。古い形(3 つ)の値も読める', async () => {
+test('追加枠(2026-11-03。12-15 から普段の名義の分だけ): 日を選ぶと 普段の名義(A)の都の予約一覧を見て、既に予約がある時間帯は押せない「予約済み」の行にする。以後のカードはその情報を持ち回り、決定でも選べない。一覧が取れなければ注意を添えて全部出す。古い形(3 つ)の値も読める', async () => {
   const env = envOf();
   env.BOOKING_KV.store.set('booking_url', 'https://abc.trycloudflare.com');
   const pi = { mode: 'on', active: true, lastCycle: { at: NOW } };
   const r0 = await withPiStatus(pi, () => buildAutoSettingsReply(env, { now: NOW }));
   const add = actions(r0.flex.contents).filter((a) => a.type === 'datetimepicker')[1];
   const pb = (r) => actions(r.flex.contents).filter((a) => a.type === 'postback');
-  // A は 9/16 に 亀戸 13:00-15:00、B は 9/16 に 大島 17:00-19:00 と 9/17 に 9:00-11:00 を持っている → 9/16 は 13:00・17:00 が予約済み
+  // A は 9/16 に 亀戸 13:00-15:00、B は 9/16 に 大島 17:00-19:00 と 9/17 に 9:00-11:00 を持っている → 9/16 は 13:00 だけが予約済み(B は普段の名義でないので見ない)
   const calls = [];
   const fetchResults = async () => {
     calls.push(1);
@@ -564,37 +564,38 @@ test('追加枠(2026-11-03): 日を選ぶと A・B の都の予約一覧を見�
   const r1 = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' }, fetchResults });
   assert.equal(calls.length, 1);
   const t1 = texts(r1.flex.contents);
-  assert.equal(t1.filter((x) => x === '予約済み').length, 2, '13:00 と 17:00 の行は「予約済み」');
-  assert.ok(t1.includes('13:00〜15:00') && t1.includes('17:00〜19:00'), '行自体は出す(押せない)');
-  const HOURS_OPEN = ['9:00〜11:00', '11:00〜13:00', '15:00〜17:00', '19:00〜21:00'];
-  const PARKS = ['猿江恩賜公園', '亀戸中央公園', '木場公園', '大島小松川公園']; // 公園コードの昇順(1040・1050・1060・1160)
+  assert.equal(t1.filter((x) => x === '予約済み').length, 1, '13:00 の行は「予約済み」');
+  assert.ok(t1.includes('13:00〜15:00'), '行自体は出す(押せない)');
+  const HOURS_OPEN = ['9:00〜11:00', '11:00〜13:00', '15:00〜17:00', '17:00〜19:00', '19:00〜21:00'];
+  const PARKS = ['猿江恩賜公園', '亀戸中央公園', '木場公園', '大島小松川公園', 'ゆう', 'B', 'C']; // 公園コードの昇順(1040・1050・1060・1160)。続けて名義
   assert.deepEqual(pb(r1).map((a) => a.label), [...HOURS_OPEN, ...PARKS], '予約済みの時間帯にはボタンが無い');
   assert.match(r1.text, /×13:00〜15:00\(予約済み\)/);
   assert.ok(!t1.some((x) => x.includes('取れなかった')), '全員分取れたので注意は無い');
-  // 押すと、予約済みの情報(13-17)を持ち回る(サイトへは見に行かない)
+  // 押すと、予約済みの情報(13)を持ち回る(サイトへは見に行かない)
   const v1 = await verifyAutoData(SECRET, pb(r1)[0].data, NOW);
-  assert.deepEqual([v1.kind, v1.value], ['t', '0_20260916_09_13-17']);
+  assert.deepEqual([v1.kind, v1.value], ['t', '0_20260916_09_13_A']);
   const r2 = await buildPostbackReply(env, pb(r1)[0].data, { now: NOW, fetchResults });
   assert.equal(calls.length, 1, '切り替えでは予約一覧を見に行かない');
-  assert.equal(texts(r2.flex.contents).filter((x) => x === '予約済み').length, 2);
-  const r3 = await buildPostbackReply(env, pb(r2)[5].data, { now: NOW, fetchResults }); // 亀戸
+  assert.equal(texts(r2.flex.contents).filter((x) => x === '予約済み').length, 1);
+  const r3 = await buildPostbackReply(env, pb(r2)[6].data, { now: NOW, fetchResults }); // 亀戸(時間帯 5 行の次の 2 つ目)
   assert.ok(texts(r3.flex.contents).includes('決定(1 枠)'));
   const confirm = pb(r3).find((a) => a.label === '決定');
-  assert.equal((await verifyAutoData(SECRET, confirm.data, NOW)).value, '1050_20260916_09_13-17');
+  assert.equal((await verifyAutoData(SECRET, confirm.data, NOW)).value, '1050_20260916_09_13_A');
   // 細工して予約済みの 13:00 を選択に入れても、決定では落ちる(9:00 だけ入る)
-  const forged = await signAutoData(SECRET, 'c', '1050_20260916_09-13_13-17', Math.floor(NOW / 1000) + 3600);
+  const forged = await signAutoData(SECRET, 'c', '1050_20260916_09-13_13', Math.floor(NOW / 1000) + 3600);
   await withPiStatus(pi, () => buildPostbackReply(env, forged, { now: NOW }));
   assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map(slotKeyOf), ['1050|2026-09-16|09:00']);
   // 古い形(3 つ)の値も今までどおり読める
   const old = await signAutoData(SECRET, 't', '1050_20260916_15', Math.floor(NOW / 1000) + 3600);
   const rOld = await buildPostbackReply(env, old, { now: NOW });
   assert.ok(texts(rOld.flex.contents).includes('決定(1 枠)'));
-  // まだ始まっていない時間帯が全部予約済みなら断る
+  // まだ始まっていない時間帯が全部予約済みでも、別名義なら選べるのでカードは返す(2026-12-15。以前は断った)
   const allDay = async () => [{ slot: 'A', label: 'ゆう', reservations: [9, 11, 13, 15, 17, 19].map((h) => ({ date: '2026-09-18', start: `${String(h).padStart(2, '0')}:00`, end: `${h + 2}:00`, facility: '猿江恩賜公園' })) }];
   const rFull = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-18' }, fetchResults: allDay });
-  assert.match(rFull.text, /全部予約済み/);
-  // 片方の人の一覧が取れなければ、その旨を添えて全部の時間帯を出す。取得自体が落ちても同じ
-  const half = async () => [{ slot: 'A', label: 'ゆう', reservations: [] }, { slot: 'B', label: 'たろ', error: 'timeout' }];
+  assert.ok(texts(rFull.flex.contents).some((x) => x.includes('全部予約済みだッポ。別の名義なら選べるッポ')));
+  assert.equal(pb(rFull).filter((a) => a.label.includes('〜')).length, 0, '普段の名義では時間帯を押せない');
+  // 普段の名義の一覧が取れなければ、その旨を添えて全部の時間帯を出す。取得自体が落ちても同じ
+  const half = async () => [{ slot: 'A', label: 'たろ', error: 'timeout' }, { slot: 'B', label: 'まき', reservations: [] }];
   const rHalf = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' }, fetchResults: half });
   assert.ok(texts(rHalf.flex.contents).some((x) => x.includes('たろ(都の予約)が取れなかったから、予約済みの時間帯も出ているッポ')));
   assert.equal(pb(rHalf).filter((a) => a.label.includes('〜')).length, 6);
@@ -603,6 +604,53 @@ test('追加枠(2026-11-03): 日を選ぶと A・B の都の予約一覧を見�
   // 配線が無ければ(テスト等)全部出す
   const rNone = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' } });
   assert.equal(pb(rNone).filter((a) => a.label.includes('〜')).length, 6);
+});
+
+test('追加枠の名義(2026-12-15): カードの「名義」で A・B・C を 1 つ選ぶ。別名義では普段の名義の予約済みを効かせない。決定で名義付きで入り、一覧に呼び名が出る。取れた日の削除は名義ごと', async () => {
+  const env = { ...envOf(), LABEL_C: 'さき' };
+  env.BOOKING_KV.store.set('booking_url', 'https://abc.trycloudflare.com');
+  const pi = { mode: 'on', active: true, lastCycle: { at: NOW } };
+  const r0 = await withPiStatus(pi, () => buildAutoSettingsReply(env, { now: NOW }));
+  const add = actions(r0.flex.contents).filter((a) => a.type === 'datetimepicker')[1];
+  const pb = (r) => actions(r.flex.contents).filter((a) => a.type === 'postback');
+  // A は 9/16 13:00 を持っている → 普段の名義(A)では 13:00 は選べない
+  const fetchResults = async () => [{ slot: 'A', label: 'ゆう', reservations: [{ date: '2026-09-16', start: '13:00', end: '15:00', facility: '亀戸中央公園' }] }];
+  const r1 = await buildPostbackReply(env, add.data, { now: NOW, params: { date: '2026-09-16' }, fetchResults });
+  const names = pb(r1).slice(-3);
+  assert.deepEqual(names.map((a) => a.label), ['ゆう', 'B', 'さき'], '名義はコートの下に、呼び名で 3 つ');
+  assert.ok(texts(r1.flex.contents).includes('✓ ゆう'), '最初は普段の名義');
+  assert.equal((await verifyAutoData(SECRET, names[2].data, NOW)).value, '0_20260916_0_13_C');
+  // C に切り替える → 13:00 も選べる(予約済みの行が消える)。説明の行が出る
+  const r2 = await buildPostbackReply(env, names[2].data, { now: NOW });
+  const t2 = texts(r2.flex.contents);
+  assert.ok(t2.includes('✓ さき'));
+  assert.ok(!t2.includes('予約済み'));
+  assert.ok(t2.some((x) => x.includes('さき の名義で予約するッポ')));
+  assert.match(r2.text, /名義: ・ゆう ・B ✓さき/);
+  // 13:00 → 亀戸 → 決定
+  const r3 = await buildPostbackReply(env, pb(r2)[2].data, { now: NOW });
+  const r4 = await buildPostbackReply(env, pb(r3).find((a) => a.label === '亀戸中央公園').data, { now: NOW });
+  const confirm = pb(r4).find((a) => a.label === '決定');
+  assert.equal((await verifyAutoData(SECRET, confirm.data, NOW)).value, '1050_20260916_13_13_C');
+  assert.match(confirm.displayText, /さき の名義で追加枠に/);
+  const r5 = await withPiStatus(pi, () => buildPostbackReply(env, confirm.data, { now: NOW }));
+  assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map((a) => [slotKeyOf(a), a.person]), [['1050|2026-09-16|13:00', 'C']]);
+  assert.ok(texts(r5.flex.contents).some((x) => x.includes('13:00〜15:00 亀戸中央(さき)')), '一覧に呼び名');
+  assert.ok(texts(r5.flex.contents).some((x) => x.includes('さき の名義で追加枠に入れたッポ')));
+  // C から A に戻すと、予約済みの 13:00 は選択から外れる
+  const back = pb(r3).slice(-3)[0];
+  assert.equal((await verifyAutoData(SECRET, back.data, NOW)).value, '0_20260916_0_13_A');
+  // 同じ枠を普段の名義で入れ直すと名義が外れる(置き換え)
+  await addAllowedSlots(env, [{ park: '1050', date: '2026-09-16', start: '13:00', person: 'A' }], NOW);
+  assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map((a) => a.person), [undefined]);
+  // 取れた日の削除: 名義付きの依頼はその名義の枠だけ。名義なしは全部(古い Pi)
+  await addAllowedSlots(env, [{ park: '1040', date: '2026-09-16', start: '17:00', person: 'C' }, { park: '1160', date: '2026-09-16', start: '17:00', person: 'B' }], NOW);
+  await dropAllowedSlotsAt(env, [{ date: '2026-09-16', person: 'A' }], NOW);
+  assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map((a) => a.person).toSorted(), ['B', 'C']);
+  await dropAllowedSlotsAt(env, [{ date: '2026-09-16', person: 'C' }], NOW);
+  assert.deepEqual((await loadExclusions(env, NOW)).allowSlots.map((a) => a.person), ['B']);
+  await dropAllowedSlotsAt(env, [{ date: '2026-09-16' }], NOW);
+  assert.deepEqual((await loadExclusions(env, NOW)).allowSlots, []);
 });
 
 test('API: /auto/exclusions の dropAllowSlots で、予約が取れた日の「追加枠」を消す(2026-10-25 は日時。11-03 から日ごと全部)', async () => {

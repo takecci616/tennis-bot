@@ -63,6 +63,7 @@ export interface SlotRow {
   end?: string | null | undefined;
   facility?: string | null | undefined;
   penalty?: boolean | undefined; // 追加枠だけ: 利用日がペナルティ期間
+  personLabel?: string | null | undefined; // 追加枠だけ: 別名義で取る枠の名義の呼び名(普段の名義なら無し。2026-12-15)
   removeData: string;
 }
 // 「せってい」カードの中身
@@ -86,12 +87,21 @@ export interface ParkRow {
   selected: boolean;
   data: string;
 }
+// 名義の 1 つ(2026-12-15)。押すとその名義に切り替わる
+export interface PersonRow {
+  person: string;
+  label: string;
+  selected: boolean;
+  data: string;
+}
 // 時間帯とコートを選ぶカードの中身
 export interface PickModel {
   date: string;
   penalty: boolean;
   hours: HourRow[];
   parks: ParkRow[];
+  persons?: PersonRow[] | undefined; // 名義(無ければ名義の行を出さない)
+  guest?: string | null | undefined; // 別名義を選んでいればその呼び名
   count: number;
   confirmData?: string | null | undefined;
   warn?: string | null | undefined;
@@ -231,7 +241,7 @@ const heading = (title: string, desc: string, addAction: Action | null = null): 
   ],
 });
 const row = (label: string, pillBox: FlexBox): FlexBox => ({ type: 'box', layout: 'horizontal', margin: 'md', alignItems: 'center', contents: [text(label, { size: 'md', color: COLOR_TEXT, flex: 1, wrap: true, gravity: 'center' }), pillBox] });
-const fmtSlot = (s: SlotRow): string => `${fmtDate(s.date)} ${fmtTime(s.start)} ${s.facility}`;
+const fmtSlot = (s: SlotRow): string => `${fmtDate(s.date)} ${fmtTime(s.start)} ${s.facility}${s.personLabel ? `(${s.personLabel})` : ''}`;
 
 // model = { status, dates: [{ date, removeData }], slots: [{ date, start, facility, reason, removeData }],
 //           allowSlots: [{ date, start, facility, penalty, removeData }](追加枠。penalty = 利用日がペナルティ期間),
@@ -277,7 +287,7 @@ export function buildAutoSettingsFlex({ status, dates, slots, allowSlots = [], a
       body.push({ type: 'box', layout: 'horizontal', margin: 'md', alignItems: 'center', contents: head });
     }
     const end = s.end || `${String(Number(s.start.slice(0, 2)) + 2).padStart(2, '0')}:00`;
-    const label = `${fmtTime(s.start)}〜${fmtTime(end)} ${String(s.facility).replace(/公園$/, '')}`;
+    const label = `${fmtTime(s.start)}〜${fmtTime(end)} ${String(s.facility).replace(/公園$/, '')}${s.personLabel ? `(${s.personLabel})` : ''}`;
     body.push({ type: 'box', layout: 'horizontal', margin: 'xs', alignItems: 'center', paddingStart: '8px', contents: [text(label, { size: 'md', color: COLOR_TEXT, flex: 1, wrap: true, gravity: 'center' }), { ...removePill(s.removeData, `${fmtSlot(s)} を追加枠から外す`), margin: 'md' }] });
   });
   if (allowSlots.length > MAX_ROWS) body.push(text(`…ほか${allowSlots.length - MAX_ROWS}件`, { size: 'xs', color: COLOR_MUTED, margin: 'sm' }));
@@ -361,7 +371,22 @@ const blockedRow = (label: string): FlexBox => ({
     text('予約済み', { size: 'xs', color: COLOR_MUTED, flex: 0 }),
   ],
 });
-export function buildPickFlex({ date, penalty, hours, parks, count, confirmData = null, warn = null }: PickModel): FlexMessage {
+// 名義の切り替え(横並びの小さなボタン。選んでいるものは濃紺に「✓」)
+const personPill = (p: PersonRow): FlexBox => ({
+  type: 'box',
+  layout: 'vertical',
+  flex: 1,
+  margin: 'sm',
+  backgroundColor: p.selected ? COLOR_HEADER_BG : '#FFFFFF',
+  borderColor: p.selected ? COLOR_HEADER_BG : COLOR_LINE,
+  borderWidth: '1px',
+  cornerRadius: 'xl',
+  paddingTop: '8px',
+  paddingBottom: '8px',
+  action: { type: 'postback', label: p.label.slice(0, 20), data: p.data },
+  contents: [text(`${p.selected ? '✓ ' : ''}${p.label}`, { size: 'sm', weight: 'bold', color: p.selected ? '#FFFFFF' : COLOR_TEXT, align: 'center' })],
+});
+export function buildPickFlex({ date, penalty, hours, parks, persons = [], guest = null, count, confirmData = null, warn = null }: PickModel): FlexMessage {
   const body: FlexComponent[] = [
     text(fmtDate(date), { size: 'lg', weight: 'bold', color: COLOR_TEXT, wrap: true }),
     text('時間帯とコートを押して選んで(複数可。もう一度押すと外れるッポ)、「決定」を押してほしいクル', { size: 'sm', color: COLOR_SUB, wrap: true, margin: 'sm' }),
@@ -372,6 +397,12 @@ export function buildPickFlex({ date, penalty, hours, parks, count, confirmData 
   for (const h of hours) body.push(h.blocked ? blockedRow(h.label) : toggleRow(h.label, h.selected, h.data));
   body.push(text('コート', { size: 'xs', weight: 'bold', color: COLOR_SUB, margin: 'lg' }));
   for (const p of parks) body.push(toggleRow(p.name, p.selected, p.data));
+  // 名義(2026-12-15)。普段の名義(A)のままなら何も押さなくてよい
+  if (persons.length) {
+    body.push(text('名義', { size: 'xs', weight: 'bold', color: COLOR_SUB, margin: 'lg' }));
+    body.push({ type: 'box', layout: 'horizontal', contents: persons.map(personPill) });
+    if (guest) body.push(text(`${guest} の名義で予約するッポ。1 日の上限は数えず、「よやく」の一覧と取消には出ないッポ`, { size: 'xs', color: COLOR_SUB, wrap: true, margin: 'sm' }));
+  }
   if (confirmData) {
     const sel = parks.filter((p) => p.selected).map((p) => p.name).join('・');
     body.push({
@@ -382,7 +413,7 @@ export function buildPickFlex({ date, penalty, hours, parks, count, confirmData 
       cornerRadius: 'xl',
       paddingTop: '12px',
       paddingBottom: '12px',
-      action: { type: 'postback', label: '決定', data: confirmData, displayText: `${fmtDate(date)} ${hours.filter((h) => h.selected).map((h) => h.label).join('・')} ${sel} を追加枠に` },
+      action: { type: 'postback', label: '決定', data: confirmData, displayText: `${fmtDate(date)} ${hours.filter((h) => h.selected).map((h) => h.label).join('・')} ${sel} を${guest ? `${guest} の名義で` : ''}追加枠に` },
       contents: [text(`決定(${count} 枠)`, { size: 'md', weight: 'bold', color: '#FFFFFF', align: 'center' })],
     });
   } else {
@@ -391,7 +422,7 @@ export function buildPickFlex({ date, penalty, hours, parks, count, confirmData 
   body.push(text('やめるときは何も押さずにそのままで大丈夫だッポ(ボタンは 1 時間で時間切れ)', { size: 'xs', color: COLOR_MUTED, wrap: true, margin: 'lg' }));
   return {
     type: 'flex',
-    altText: pickText({ date, penalty, hours, parks, count, warn }).slice(0, 400),
+    altText: pickText({ date, penalty, hours, parks, persons, count, warn }).slice(0, 400),
     contents: {
       type: 'bubble',
       size: 'mega', // 幅と題の大きさは他のカードと同じ(2026-11-10)
@@ -400,12 +431,13 @@ export function buildPickFlex({ date, penalty, hours, parks, count, confirmData 
     },
   };
 }
-export function pickText({ date, penalty, hours, parks, count, warn = null }: PickModel): string {
+export function pickText({ date, penalty, hours, parks, persons = [], count, warn = null }: PickModel): string {
   const mark = (x: { blocked?: boolean; selected: boolean }, label: string): string => `${x.blocked ? '×' : x.selected ? '✓' : '・'}${label}${x.blocked ? '(予約済み)' : ''}`;
   return [
     `➕ 追加枠を追加: ${fmtDate(date)}`,
     `時間帯(複数可): ${hours.map((h) => mark(h, h.label)).join(' ')}`,
     `コート(複数可): ${parks.map((p) => mark(p, p.name)).join(' ')}`,
+    ...(persons.length ? [`名義: ${persons.map((p) => mark(p, p.label)).join(' ')}`] : []),
     `いま選んでいる: ${count ? `${count} 枠` : 'なし'}`,
     ...(penalty ? ['⚠ ペナルティ期間の日だッポ'] : []),
     ...(warn ? [`⚠ ${warn}`] : []),

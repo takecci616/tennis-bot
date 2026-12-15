@@ -50,9 +50,9 @@ export function isArrayOf<T>(v: unknown, guard: (item: unknown) => item is T): v
   return isUnknownArray(v) && v.every(guard);
 }
 
-// 名義(A / B)か
+// 名義(A / B / C)か
 export function isPerson(v: unknown): v is Person {
-  return v === 'A' || v === 'B';
+  return v === 'A' || v === 'B' || v === 'C';
 }
 
 const isString = (v: unknown): v is string => typeof v === 'string';
@@ -76,7 +76,7 @@ export function isSlotKeyFields(v: unknown): v is Pick<Slot, 'facility' | 'date'
 
 // 枠を指すもの(除外枠・追加枠)
 export function isSlotRef(v: unknown): v is SlotRef {
-  return isRecord(v) && isString(v.date) && isOptString(v.park) && isOptString(v.facility) && isOptString(v.time) && isOptString(v.start) && isOptNumber(v.startHour);
+  return isRecord(v) && isString(v.date) && isOptString(v.park) && isOptString(v.facility) && isOptString(v.time) && isOptString(v.start) && isOptNumber(v.startHour) && isOptString(v.person);
 }
 
 // 予定(都の予約・テニスベアのイベント)

@@ -1077,9 +1077,9 @@ test('追加枠(2026-10-25): 平日の監視対象外の枠(大島 17:00)も追�
   assert.equal(r.planned, 1, '追加した大島 17:00 は平日でも監視対象になり予約する。亀戸 17:00 は監視対象外、猿江 9/15 19:00 は既知でペナルティ期間');
   await flush();
   assert.deepEqual(h.bookings, ['2026-09-16 1160 17 B']);
-  // 取れたら、同じ日の追加枠(猿江 17:00・猿江 9:00 と取れた大島 17:00 自身)を Worker に消してもらう(日だけ渡す)
-  assert.deepEqual(h.dropped, [{ date: '2026-09-16' }]);
-  assert.ok(h.logs.some((l) => l.includes('同じ日の追加枠を全部消します: 17:00 大島小松川公園・17:00 猿江恩賜公園・09:00 猿江恩賜公園 (2026-09-16)')), h.logs.join('\n'));
+  // 取れたら、同じ日の追加枠(猿江 17:00・猿江 9:00 と取れた大島 17:00 自身)を Worker に消してもらう(日と名義を渡す。2026-12-15 から名義ごと)
+  assert.deepEqual(h.dropped, [{ date: '2026-09-16', person: 'B' }]);
+  assert.ok(h.logs.some((l) => l.includes('同じ日の B の追加枠を全部消します: 17:00 大島小松川公園・17:00 猿江恩賜公園・09:00 猿江恩賜公園 (2026-09-16)')), h.logs.join('\n'));
   assert.deepEqual(h.runner.exclusions().allowSlots, [], '手元の写しからも消える');
 
   // 運用中に「せってい」で猿江 9/15 19:00 を追加 → 既に空いていて既知だが、次の照会で「新しい空き」として予約しに行く
@@ -2245,4 +2245,50 @@ test('名義を替えた乗り換え(2026-11-26): 予約の前にサイトの一
   await flush();
   assert.deepEqual(h.bookings, ['2026-09-27 1160 17 B'], h.logs.join('\n'));
   assert.deepEqual(h.cancels.map((x) => `${x.person} ${x.start} ${x.park}`), ['A 17:00 1040']);
+});
+
+test('追加枠の名義(2026-12-15): 名義を選んだ追加枠はその名義で取る。同じ日の普段の名義の枠とは別に数え、予約前の一覧は省かず、控え・手元の一覧・取消ボタン・カレンダー同期の外に置く。削除は名義ごと', async () => {
+  // 9/16(水) は試験では普段 B の日。猿江 13:00 は C の名義、大島 17:00 は名義なし(= B)の追加枠
+  const allowC = { park: '1040', date: '2026-09-16', start: '13:00', end: '15:00', facility: '猿江恩賜公園', person: 'C' };
+  const allowB = { park: '1160', date: '2026-09-16', start: '17:00', end: '19:00', facility: '大島小松川公園' };
+  const synced = [];
+  const h = harness({
+    creds: { A: true, B: true, C: true },
+    exclusions: { dates: [], slots: [], allowSlots: [allowC, allowB] },
+    workerOverride: { plans: async () => ({ plans: [], failed: [] }), calendarSync: (p) => synced.push(p) },
+  });
+  await h.runner.tick();
+  await flush();
+  h.advance(60_000);
+  h.setSlots([slot('猿江恩賜公園', '2026-09-16', '13:00-15:00'), slot('大島小松川公園', '2026-09-16', '17:00-19:00')]);
+  assert.equal((await h.runner.tick()).planned, 2, '日 × 名義ごとに候補になる');
+  await flush();
+  assert.deepEqual(h.bookings.toSorted(), ['2026-09-16 1040 13 C', '2026-09-16 1160 17 B']);
+  const optC = h.bookOpts[h.bookings.indexOf('2026-09-16 1040 13 C')];
+  assert.equal(optC.credentials.label, 'nameC');
+  assert.equal(optC.skipList, false, '別名義は予約前にその名義の一覧を見る');
+  assert.deepEqual(h.dropped.toSorted((a, b) => a.person.localeCompare(b.person)), [{ date: '2026-09-16', person: 'B' }, { date: '2026-09-16', person: 'C' }]);
+  assert.deepEqual(h.state.own().map((o) => o.person), ['B'], '別名義の予約は控えに入れない');
+  assert.deepEqual(synced, ['B'], '別名義はカレンダー同期を頼まない');
+  assert.ok(h.logs.some((l) => l.includes('別名義(C)の追加枠')), h.logs.join('\n'));
+
+  // その名義の一覧に時間が重なる予約があれば見送る(conflict)。C の情報が無ければ見送る
+  const h2 = harness({
+    creds: { A: true, B: true, C: true },
+    reservations: { C: [{ id: 'R9', date: '2026-09-16', start: '13:00', end: '15:00', facility: '亀戸中央公園' }] },
+    exclusions: { dates: [], slots: [], allowSlots: [allowC] },
+    workerOverride: { plans: async () => ({ plans: [], failed: [] }) },
+  });
+  await h2.runner.tick();
+  h2.advance(60_000);
+  h2.setSlots([slot('猿江恩賜公園', '2026-09-16', '13:00-15:00')]);
+  await h2.runner.tick();
+  await flush();
+  assert.equal(h2.state.attemptStatus('1040|2026-09-16|13:00'), 'conflict');
+  const h3 = harness({ exclusions: { dates: [], slots: [], allowSlots: [allowC] } });
+  await h3.runner.tick();
+  h3.advance(60_000);
+  h3.setSlots([slot('猿江恩賜公園', '2026-09-16', '13:00-15:00')]);
+  assert.equal((await h3.runner.tick()).planned, 0);
+  assert.ok(h3.logs.some((l) => l.includes('予約者 C の利用者情報が未設定')), h3.logs.join('\n'));
 });

@@ -345,7 +345,7 @@ export interface EventLog {
 export interface WorkerApi {
   heartbeat: (payload: unknown) => Promise<unknown>; // 応答(除外一覧・スイッチ)は src/guard.ts で確かめる
   addExcludedSlots: (slots: ExclusionSlot[]) => Promise<unknown>;
-  dropAllowedSlots?: (slots: { date: string }[]) => Promise<unknown>;
+  dropAllowedSlots?: (slots: { date: string; person?: string }[]) => Promise<unknown>;
   tennisbear?: (person: Person) => Promise<TennisbearPlansResponse | null | undefined>;
   plans?: () => Promise<PlansResponse | null | undefined>;
   cancel?: (target: { person: string; date: string; start: string; park: string; id?: string }) => Promise<CancelResponse | null | undefined>;

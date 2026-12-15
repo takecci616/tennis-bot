@@ -30,6 +30,7 @@
 // TypeScript(Node 標準 + japanese-holidays)。Node が型を消してそのまま動かす。Pi・Actions からは require('…/lib/auto-rules.ts') で読む
 // ============================================================
 import { PARKS, AUTO_BOOKING } from './config.ts';
+import { isPerson } from './guard.ts';
 import { isWeekendOrHoliday, startHour } from './filter.ts';
 import { daysBetween, jstTodayIso, jstHHMM } from './date.ts';
 import type { AutoState, Classification, Exclusions, NormalizedExclusions, Park, Person, PlaceConflict, PlaceRelation, Plan, SlotRef } from './types.ts';
@@ -99,6 +100,15 @@ function personFor(dateIso: string): Person {
   return isWeekendOrHoliday(dateIso) ? AUTO_BOOKING.PERSON_BY_DAY.holiday : AUTO_BOOKING.PERSON_BY_DAY.weekday;
 }
 
+// 追加枠 1 件の名義。名義を選んでいない枠(2026-12-15 より前の枠を含む)は普段の名義(personFor)
+function allowPersonOf(slot: { date: string; person?: string | null | undefined }): Person {
+  return isPerson(slot.person) ? slot.person : personFor(slot.date);
+}
+// 普段の名義でない名義(別名義。2026-12-15)か。別名義の予約は 1 日の上限・乗り換え・手元の予約一覧・カレンダー同期の外に置く
+function isGuestPerson(person: string | null | undefined, dateIso: string): boolean {
+  return !!person && person !== personFor(dateIso);
+}
+
 // 利用日ごとの上限件数(平日 = MAX_PER_DAY、土日祝 = MAX_PER_DAY_HOLIDAY。2026-11-21)
 function maxPerDayFor(dateIso: string): number {
   return isWeekendOrHoliday(dateIso) ? AUTO_BOOKING.MAX_PER_DAY_HOLIDAY : AUTO_BOOKING.MAX_PER_DAY;
@@ -110,7 +120,9 @@ function normalizeExclusions(exclusions?: Exclusions | null): NormalizedExclusio
   const dates = new Set((exclusions?.dates || []).map(String));
   const slots = new Set((exclusions?.slots || []).map(slotKey));
   const allowSlots = new Set((exclusions?.allowSlots || []).map(slotKey));
-  return { dates, slots, allowSlots };
+  const allowPersons = new Map<string, Person>();
+  for (const a of exclusions?.allowSlots || []) if (isPerson(a.person)) allowPersons.set(slotKey(a), a.person);
+  return { dates, slots, allowSlots, allowPersons };
 }
 
 // 1 枠を振り分ける。now(unix ミリ秒)を渡すと、その時刻の JST で「今日」と締切を判定する(見つけた時・予約の直前の両方で呼ぶ)
@@ -122,7 +134,7 @@ function normalizeExclusions(exclusions?: Exclusions | null): NormalizedExclusio
 //   excluded_slot 除外枠(人が手放した枠)→ 自動予約せず、通知もしない
 //   unknown_park  監視対象の公園に紐づかない(通常は filter で落ちている)→ 従来どおり通知
 function isNormalized(exclusions: Exclusions | NormalizedExclusions | null | undefined): exclusions is NormalizedExclusions {
-  return !!exclusions && exclusions.dates instanceof Set && exclusions.allowSlots instanceof Set;
+  return !!exclusions && exclusions.dates instanceof Set && exclusions.allowSlots instanceof Set && 'allowPersons' in exclusions && exclusions.allowPersons instanceof Map;
 }
 function classifySlot(slot: SlotRef, { now = Date.now(), today = jstTodayIso(now), exclusions }: ClassifyOptions = {}): Classification {
   const ex = isNormalized(exclusions) ? exclusions : normalizeExclusions(exclusions);
@@ -133,7 +145,8 @@ function classifySlot(slot: SlotRef, { now = Date.now(), today = jstTodayIso(now
   // 本人が「せってい」で 1 枠ずつ選んだ追加枠は、ペナルティ期間・締切・除外日に関係なく対象(除外枠だけが上で勝つ)。
   // allowed:true は Pi が「1 日の上限・接する別の場所の予定の判定を掛けない」のに使う(2026-11-03)
   if (ex.allowSlots.has(key)) {
-    return { kind: 'auto', allowed: true, reason: isPenaltyPeriod(slot.date, today) ? '「せってい」の追加枠(ペナルティ期間なので取消にはペナルティが付く)' : '「せってい」の追加枠' };
+    const person = ex.allowPersons.get(key);
+    return { kind: 'auto', allowed: true, ...(person ? { person } : {}), reason: isPenaltyPeriod(slot.date, today) ? '「せってい」の追加枠(ペナルティ期間なので取消にはペナルティが付く)' : '「せってい」の追加枠' };
   }
   if (isPenaltyPeriod(slot.date, today)) return { kind: 'penalty', reason: `利用日が今日+${AUTO_BOOKING.PENALTY_DAYS}日以内(ペナルティ期間)` };
   if (isFreeCancelLastDay(slot.date, today) && jstHHMM(now) >= AUTO_BOOKING.LAST_DAY_DEADLINE) {
@@ -181,7 +194,7 @@ function planAutoBooking<T extends SlotRef>(newSlots: T[], { now = Date.now(), t
       park: park.code,
       facility: slot.facility || park.name,
       startHour: slot.startHour ?? startHour(slot.time),
-      person: personFor(slot.date),
+      person: c.person ?? personFor(slot.date), // 追加枠で名義を選んだ枠はその名義(2026-12-15)
     };
     let list = byDate.get(slot.date);
     if (!list) {
@@ -391,6 +404,8 @@ export {
   isFreeCancelLastDay,
   isPastLastDayDeadline,
   personFor,
+  allowPersonOf,
+  isGuestPerson,
   maxPerDayFor,
   normalizeExclusions,
   classifySlot,

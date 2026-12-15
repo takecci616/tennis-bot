@@ -61,10 +61,11 @@ import { syncGodaiLessons } from './calendar-sync.ts';
 import { saveGodaiLessons } from './godai-rest.ts';
 import { saveGodaiClasses, saveDateCoaches, saveTransferLeft, loadWatch, dropWatch, TRANSFER_PERSON } from './godai-transfer.ts';
 import { watchKey } from '../../lib/godai-transfer.ts';
+import { allowPersonOf, personFor } from '../../lib/auto-rules.ts';
 import type { GodaiSource } from './calendar-sync.ts';
 import { errorMessage, errorName, isObject, isRecord, isUnknownArray, kvOf, parseJson, prop, str } from './guard.ts';
-import type { HourRow, ParkRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
-import type { Env, FlexMessage, Person, Reply } from './types.ts';
+import type { HourRow, ParkRow, PersonRow, PickModel, SettingsModel, SlotRow } from './auto-flex.ts';
+import type { AllowPerson, Env, FlexMessage, Person, Reply } from './types.ts';
 
 // 設定カードの返信(カードが必ず付く)
 export type SettingsReply = Reply & { flex: FlexMessage };
@@ -77,6 +78,7 @@ export interface ExclusionSlot {
   start: string; // "HH:MM"
   end?: string | null | undefined;
   facility?: string | null | undefined; // 公園名
+  person?: string | null | undefined; // 追加枠だけ: 予約する名義('A' | 'B' | 'C')。無ければ普段の名義(2026-12-15)
   reason?: unknown;
   at?: unknown;
 }
@@ -318,7 +320,7 @@ function listOf(v: unknown): unknown[] {
 }
 // 枠 1 件の形(日付・開始時刻が文字列で、公園・終了時刻は文字列か無いか)
 function isExclusionSlot(v: unknown): v is ExclusionSlot {
-  return isRecord(v) && typeof v.date === 'string' && typeof v.start === 'string' && isOptString(v.park) && isOptString(v.facility) && isOptString(v.end);
+  return isRecord(v) && typeof v.date === 'string' && typeof v.start === 'string' && isOptString(v.park) && isOptString(v.facility) && isOptString(v.end) && isOptString(v.person);
 }
 // ex は KV から読んだ値・テストの値なので、中身を確かめながら読む(この関数が除外一覧の「中身の確認」を兼ねる)。
 // 日付・開始時刻が無い枠は掃除で落とす。あるのに形が違う枠(文字列でない など)は壊れているので例外
@@ -383,12 +385,14 @@ export async function addExcludedDate(env: Env, dateIso: string, now: number = D
   return saveExclusions(env, ex, now);
 }
 // 追加枠を追加・解除(2026-10-25)。追加したら除外枠からは外す(本人が改めて取ると決めた枠)。複数まとめて KV 書き込み 1 回
-export async function addAllowedSlots(env: Env, list: readonly { park: string; date: string; start: string }[], now: number = Date.now()): Promise<Exclusions> {
+//   person = 予約する名義(2026-12-15)。普段の名義なら持たせない。同じ枠が既にあれば名義だけ置き換える
+export async function addAllowedSlots(env: Env, list: readonly { park: string; date: string; start: string; person?: AllowPerson | undefined }[], now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
-  for (const { park, date, start } of list) {
-    const slot: ExclusionSlot = { park, date, start, end: endOfStart(start), facility: PARK_NAMES[park], at: now };
+  for (const { park, date, start, person } of list) {
+    const guest = person && person !== personFor(date) ? person : null;
+    const slot: ExclusionSlot = { park, date, start, end: endOfStart(start), facility: PARK_NAMES[park], ...(guest ? { person: guest } : {}), at: now };
     const k = slotKeyOf(slot);
-    if (!ex.allowSlots.some((a) => slotKeyOf(a) === k)) ex.allowSlots.push(slot);
+    ex.allowSlots = [...ex.allowSlots.filter((a) => slotKeyOf(a) !== k), slot];
     ex.slots = ex.slots.filter((s) => slotKeyOf(s) !== k);
   }
   return saveExclusions(env, ex, now);
@@ -401,15 +405,18 @@ export async function removeAllowedSlot(env: Env, key: string, now: number = Dat
 }
 // 予約が取れた日の「追加枠」を消す(2026-10-25 は同じ日時だけ。2026-11-03 本人指示で「同じ日は 1 件取れたら残りの追加枠を全部消す」に)。
 //   slots の要素: { date } → その日の追加枠を公園・時間帯を問わず全部消す(Pi と server.ts はこちら)。{ date, start } → その日時だけ(古い Pi からの互換)
+//   person があれば、その名義の追加枠だけを消す(名義ごとに 1 件。2026-12-15)。無ければ名義を問わず消す(古い Pi からの互換)
 export async function dropAllowedSlotsAt(env: Env, slots: readonly unknown[] | null | undefined, now: number = Date.now()): Promise<Exclusions> {
   const ex = await loadExclusions(env, now);
   // slots は Pi のリクエスト本文なので、項目を確かめながら読む(date・start は「あるかどうか」だけを見る)
-  const dates = new Set((slots || []).filter((s) => prop(s, 'date') && !prop(s, 'start')).map((s) => prop(s, 'date')));
+  const who = (s: unknown): string => str(prop(s, 'person') || '*');
+  const dates = new Set((slots || []).filter((s) => prop(s, 'date') && !prop(s, 'start')).map((s) => `${str(prop(s, 'date'))} ${who(s)}`));
   const at = new Set((slots || []).filter((s) => prop(s, 'date') && prop(s, 'start')).map((s) => `${str(prop(s, 'date'))} ${str(prop(s, 'start'))}`));
+  const hitDate = (a: ExclusionSlot): boolean => dates.has(`${a.date} *`) || dates.has(`${a.date} ${allowPersonOf(a)}`);
   const before = ex.allowSlots.length;
-  ex.allowSlots = ex.allowSlots.filter((a) => !dates.has(a.date) && !at.has(`${a.date} ${a.start}`));
+  ex.allowSlots = ex.allowSlots.filter((a) => !hitDate(a) && !at.has(`${a.date} ${a.start}`));
   if (before === ex.allowSlots.length) return ex; // 消すものが無ければ KV に書かない(書き込みは無料枠 1 日 1,000 回)
-  console.log(`[auto] 予約が取れた日の追加枠を ${before - ex.allowSlots.length} 件消しました(${[...dates, ...at].join(', ')})`);
+  console.log(`[auto] 予約が取れた日の追加枠を ${before - ex.allowSlots.length} 件消しました(${[...dates, ...at].join(', ')}。* は名義を問わない)`);
   return saveExclusions(env, ex, now);
 }
 export async function removeExcludedDate(env: Env, dateIso: string, now: number = Date.now()): Promise<Exclusions> {
@@ -845,7 +852,8 @@ export async function buildAutoSettingsReply(env: Env, { now = Date.now(), note 
   // 追加枠(2026-10-25)。各行に「解除」(u)、見出しの右に「＋ 追加」(b。日付ピッカー → 時間帯とコートを選ぶカード)
   const allowSlots: SlotRow[] = [];
   for (const s of ex.allowSlots) {
-    allowSlots.push({ ...s, penalty: isPenaltyPeriod(s.date, today), removeData: await signAutoData(secret, 'u', slotValueOf(s), exp) });
+    const who = allowPersonOf(s);
+    allowSlots.push({ ...s, penalty: isPenaltyPeriod(s.date, today), personLabel: who === personFor(s.date) ? null : personLabelOf(env, who), removeData: await signAutoData(secret, 'u', slotValueOf(s), exp) });
   }
   const addSlotData = await signAutoData(secret, 'b', '-', exp);
   const model: SettingsModel = { status, dates, slots, allowSlots, addData, addSlotData, today, maxDate: addDaysIso(today, MAX_DAYS_AHEAD), note };
@@ -855,9 +863,19 @@ export async function buildAutoSettingsReply(env: Env, { now = Date.now(), note 
 // (公園・時間帯とも無ければ "0"。開始時は 2 桁)。例 "1050-1160_20261026_13-15-17_09"
 //   4 つ目の「予約済みの開始時」は 2026-11-03 追加: 日を選んだときに A・B の都の予約一覧を見て決め、以後のカードはこれを持ち回る
 //   (押すたびにサイトへ見に行かない)。この時間帯は選べない。古い形(3 つ)のカードも受け付ける
+//   5 つ目の名義(A・B・C)は 2026-12-15 追加。無ければ普段の名義。予約済みの開始時(4 つ目)は普段の名義の分なので、別名義のときは使わない
+// 追加枠で選べる名義(2026-12-15)。並びはカードのボタンの順
+const ALLOW_PERSONS: readonly AllowPerson[] = ['A', 'B', 'C'];
+const isAllowPerson = (v: unknown): v is AllowPerson => ALLOW_PERSONS.some((p) => p === v);
+// 名義の呼び名(LABEL_A ほか)。無ければ A・B・C のまま
+function personLabelOf(env: Env, p: string): string {
+  const label = p === 'A' ? env.LABEL_A : p === 'B' ? env.LABEL_B : p === 'C' ? env.LABEL_C : undefined;
+  return label || p;
+}
 const slotValueOf = (s: ExclusionSlot): string => `${s.park}_${s.date.replace(/-/g, '')}_${s.start.replace(':', '')}`;
 const hoursValueOf = (hours: number[]): string => (hours.length ? hours.toSorted((a, b) => a - b).map((h) => String(h).padStart(2, '0')).join('-') : '0');
-const pickValueOf = (parks: string[], hours: number[], date: string, blocked: number[] = []): string => `${parks.length ? parks.toSorted().join('-') : '0'}_${date.replace(/-/g, '')}_${hoursValueOf(hours)}_${hoursValueOf(blocked)}`;
+const pickValueOf = (parks: string[], hours: number[], date: string, blocked: number[] = [], person: AllowPerson = 'A'): string =>
+  `${parks.length ? parks.toSorted().join('-') : '0'}_${date.replace(/-/g, '')}_${hoursValueOf(hours)}_${hoursValueOf(blocked)}_${person}`;
 // 戻り値 { park, date, start } | null
 function parseSlotValue(value: string): { park: string; date: string; start: string } | null {
   const m = String(value).match(/^(\d{4})_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})$/);
@@ -867,21 +885,26 @@ function parseSlotValue(value: string): { park: string; date: string; start: str
   if (!PARK_NAMES[park]) return null;
   return { park, date: `${y}-${mo}-${d}`, start: `${hh}:${mi}` };
 }
-// 戻り値 { parks: ['1040', …], hours: [13, 15, …], blocked: [9, …], date } | null。知らない公園コード・無い開始時は落とす
-function parsePickValue(value: string): { parks: string[]; hours: number[]; blocked: number[]; date: string } | null {
-  const m = String(value).match(/^(0|\d{4}(?:-\d{4})*)_(\d{4})(\d{2})(\d{2})_(0|\d{2}(?:-\d{2})*)(?:_(0|\d{2}(?:-\d{2})*))?$/);
+// 戻り値 { parks: ['1040', …], hours: [13, 15, …], blocked: [9, …], date, person } | null。知らない公園コード・無い開始時は落とす。
+//   blocked は普段の名義の予約済み。別名義を選んでいるときは、選べない時間帯にしない(hours からも落とさない)
+function parsePickValue(value: string): { parks: string[]; hours: number[]; blocked: number[]; date: string; person: AllowPerson } | null {
+  const m = String(value).match(/^(0|\d{4}(?:-\d{4})*)_(\d{4})(\d{2})(\d{2})_(0|\d{2}(?:-\d{2})*)(?:_(0|\d{2}(?:-\d{2})*))?(?:_([A-Z]))?$/);
   if (!m) return null;
-  // 一致したときは前の 5 つの ( ) が必ず入っている(既定値の '' は型のためで、使われない)。6 つ目(予約済み)は古いカードには無い
-  const [, parksRaw = '', y = '', mo = '', d = '', hoursRaw = '', blockedRaw] = m;
+  // 一致したときは前の 5 つの ( ) が必ず入っている(既定値の '' は型のためで、使われない)。6 つ目(予約済み)・7 つ目(名義)は古いカードには無い
+  const [, parksRaw = '', y = '', mo = '', d = '', hoursRaw = '', blockedRaw, personRaw] = m;
+  const date = `${y}-${mo}-${d}`;
   const parks = parksRaw === '0' ? [] : [...new Set(parksRaw.split('-'))].filter((p) => PARK_NAMES[p]);
   const hoursOf = (v: string | undefined): number[] => (!v || v === '0' ? [] : [...new Set(v.split('-').map(Number))].filter((h) => START_HOURS.includes(h)));
+  const person: AllowPerson = isAllowPerson(personRaw) ? personRaw : 'A';
   const blocked = hoursOf(blockedRaw);
-  return { parks, hours: hoursOf(hoursRaw).filter((h) => !blocked.includes(h)), blocked, date: `${y}-${mo}-${d}` };
+  const active = person === personFor(date) ? blocked : [];
+  return { parks, hours: hoursOf(hoursRaw).filter((h) => !active.includes(h)), blocked, date, person };
 }
 // その日に A・B のどちらかが既に取っている都の予約と時間が重なる開始時(2026-11-03)。results = fetchAllReservations の戻り値。
 // 戻り値 { blocked: [9, …], failed: ['太郎(都の予約)', …] }(failed があれば、その人の分は分からない)
-export function blockedHoursOf(results: readonly PersonReservations[] | null, date: string): { blocked: number[]; failed: string[] } {
-  const { plans, failed } = buildPlans(results, []);
+//   person を渡すとその名義の予約だけを見る(追加枠の名義は普段の名義を渡す。2026-12-15)
+export function blockedHoursOf(results: readonly PersonReservations[] | null, date: string, person: string | null = null): { blocked: number[]; failed: string[] } {
+  const { plans, failed } = buildPlans(person && results ? results.filter((r) => r.slot === person) : results, []);
   // 開始時刻は buildPlans が "HH:MM" と確かめているので、読めない(null)ことはない。?? 0 は型のため(JavaScript の比較・足し算でも null は 0 として扱われていた)
   const startMin = (p: Plan): number => minutesOf(p.start) ?? 0;
   const blocked = START_HOURS.filter((h) => plans.some((p) => p.date === date && startMin(p) < (h + 2) * 60 && h * 60 < (minutesOf(p.end) ?? startMin(p) + 120)));
@@ -899,29 +922,49 @@ const futureHours = (date: string, now: number): number[] => START_HOURS.filter(
 //   blocked = 既に予約がある開始時(押せない行「予約済み」として出す。2026-11-03)。warn = カードに添える注意(予約一覧が取れなかった等)
 async function buildPickReply(
   env: Env,
-  { date, hours, parks, blocked = [], today, now, warn = null }: { date: string; hours: number[]; parks: string[]; blocked?: number[] | undefined; today: string; now: number; warn?: string | null | undefined }
+  {
+    date,
+    hours,
+    parks,
+    blocked = [],
+    person = 'A',
+    today,
+    now,
+    warn = null,
+  }: { date: string; hours: number[]; parks: string[]; blocked?: number[] | undefined; person?: AllowPerson | undefined; today: string; now: number; warn?: string | null | undefined }
 ): Promise<SettingsReply> {
   const exp = Math.floor(now / 1000) + SETTINGS_BUTTON_TTL_SEC;
   const secret = env.BOOKING_SIGNING_SECRET;
+  const main = personFor(date);
+  // 予約済みの時間帯(blocked)は普段の名義の分。別名義のときは選べる行のまま(Pi が予約の直前にその名義の一覧で重なりを見る)
+  const active = person === main ? blocked : [];
+  const pv = (p: string[], h: number[], who: AllowPerson = person): string => pickValueOf(p, h, date, blocked, who);
   const hourRows: HourRow[] = [];
   for (const h of futureHours(date, now)) {
-    if (blocked.includes(h)) {
+    if (active.includes(h)) {
       hourRows.push({ hour: h, label: `${h}:00〜${h + 2}:00`, selected: false, blocked: true, data: null });
       continue;
     }
     const on = hours.includes(h);
     const next = on ? hours.filter((x) => x !== h) : [...hours, h];
-    hourRows.push({ hour: h, label: `${h}:00〜${h + 2}:00`, selected: on, data: await signAutoData(secret, 't', pickValueOf(parks, next, date, blocked), exp) });
+    hourRows.push({ hour: h, label: `${h}:00〜${h + 2}:00`, selected: on, data: await signAutoData(secret, 't', pv(parks, next), exp) });
   }
   const parkRows: ParkRow[] = [];
   for (const [park, name] of Object.entries(PARK_NAMES)) {
     const on = parks.includes(park);
     const next = on ? parks.filter((p) => p !== park) : [...parks, park];
-    parkRows.push({ park, name, selected: on, data: await signAutoData(secret, 't', pickValueOf(next, hours, date, blocked), exp) });
+    parkRows.push({ park, name, selected: on, data: await signAutoData(secret, 't', pv(next, hours), exp) });
+  }
+  // 名義(2026-12-15)。押すとその名義に切り替わる(1 つだけ選ぶ)。別名義から普段の名義に戻すと、予約済みの時間帯の選択は外す
+  const personRows: PersonRow[] = [];
+  for (const p of ALLOW_PERSONS) {
+    const keep = p === main ? hours.filter((h) => !blocked.includes(h)) : hours;
+    personRows.push({ person: p, label: personLabelOf(env, p), selected: p === person, data: await signAutoData(secret, 't', pv(parks, keep, p), exp) });
   }
   const count = hours.length * parks.length;
-  const confirmData = count ? await signAutoData(secret, 'c', pickValueOf(parks, hours, date, blocked), exp) : null;
-  const model: PickModel = { date, penalty: isPenaltyPeriod(date, today), hours: hourRows, parks: parkRows, count, confirmData, warn };
+  const confirmData = count ? await signAutoData(secret, 'c', pv(parks, hours), exp) : null;
+  const guest = person !== main ? personLabelOf(env, person) : null;
+  const model: PickModel = { date, penalty: isPenaltyPeriod(date, today), hours: hourRows, parks: parkRows, persons: personRows, guest, count, confirmData, warn: guest ? null : warn };
   return { flex: buildPickFlex(model), text: pickText(model) };
 }
 
@@ -971,7 +1014,7 @@ export async function handleAutoPostback(
     let warn: string | null = null;
     if (typeof fetchResults === 'function') {
       try {
-        const r = blockedHoursOf(await fetchResults(), date);
+        const r = blockedHoursOf(await fetchResults(), date, personFor(date));
         blocked = r.blocked;
         if (r.failed.length) warn = `${r.failed.join('・')}が取れなかったから、予約済みの時間帯も出ているッポ`;
       } catch (e) {
@@ -981,7 +1024,8 @@ export async function handleAutoPostback(
     }
     const open = futureHours(date, now).filter((h) => !blocked.includes(h));
     console.log(`[auto] 追加枠: ${date} の時間帯とコートを選ぶカードを返す(予約済み ${blocked.length} 時間帯${warn ? `。${warn}` : ''})`);
-    if (!open.length) return { text: `${fmt(date)} は、まだ始まっていない時間帯が全部予約済みだッポ。「せってい」からやり直してほしいクル` };
+    // 全部予約済みでも、別名義に切り替えれば選べるのでカードは返す(2026-12-15)
+    if (!open.length) warn = `${warn ? `${warn}。` : ''}普段の名義はまだ始まっていない時間帯が全部予約済みだッポ。別の名義なら選べるッポ`;
     return buildPickReply(env, { date, hours: [], parks: [], blocked, today, now, warn });
   } else if (t.kind === 't' || t.kind === 'c') {
     // 時間帯・コートの選択を切り替えた(t。カードを返すだけ)/ 決定(c。選んだ時間帯 × コートの枠をまとめて追加)。
@@ -991,16 +1035,17 @@ export async function handleAutoPostback(
     const hours = s.hours.filter((h) => futureHours(s.date, now).includes(h));
     if (t.kind === 't') {
       if (!futureHours(s.date, now).length) return { text: MSG_AUTO_BAD_SLOT };
-      return buildPickReply(env, { date: s.date, hours, parks: s.parks, blocked: s.blocked, today, now });
+      return buildPickReply(env, { date: s.date, hours, parks: s.parks, blocked: s.blocked, person: s.person, today, now });
     }
     if (!hours.length || !s.parks.length) return { text: MSG_AUTO_BAD_SLOT };
-    const toAdd: { park: string; date: string; start: string }[] = [];
-    for (const park of s.parks) for (const h of hours) toAdd.push({ park, date: s.date, start: hhmmOf(h) });
+    const toAdd: { park: string; date: string; start: string; person: AllowPerson }[] = [];
+    for (const park of s.parks) for (const h of hours) toAdd.push({ park, date: s.date, start: hhmmOf(h), person: s.person });
     await addAllowedSlots(env, toAdd, now);
     const added = toAdd.map((a) => `${a.park}|${a.date}|${a.start}`);
     const names = s.parks.map((p) => PARK_NAMES[p]).join('・');
-    note = `${fmt(s.date)} ${hoursRangeText(hours)} ${names} の ${added.length} 枠を追加枠に入れたッポ(空きが出れば自動予約するッポ${isPenaltyPeriod(s.date, today) ? '。ペナルティ期間だから、取り消すとペナルティ 1 点が付くッポ' : ''})`;
-    console.log(`[auto] 追加枠を追加: ${added.join(', ')}`);
+    const guest = s.person !== personFor(s.date) ? personLabelOf(env, s.person) : null;
+    note = `${fmt(s.date)} ${hoursRangeText(hours)} ${names} の ${added.length} 枠を${guest ? ` ${guest} の名義で` : ''}追加枠に入れたッポ(空きが出れば自動予約するッポ${isPenaltyPeriod(s.date, today) ? '。ペナルティ期間だから、取り消すとペナルティ 1 点が付くッポ' : ''}${guest ? `。${guest} の予約は「よやく」の一覧と取消には出ないッポ` : ''})`;
+    console.log(`[auto] 追加枠を追加: ${added.join(', ')}${guest ? ` (名義 ${s.person})` : ''}`);
   } else if (t.kind === 'u') {
     const s = parseSlotValue(t.value);
     if (!s) return { text: MSG_AUTO_BAD_SLOT };

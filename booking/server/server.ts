@@ -20,6 +20,7 @@
 // 環境変数(.env と docker-compose.yml から):
 //   BOOKING_SIGNING_SECRET  トークン署名鍵(通知側・Worker と同じ値)
 //   SITE_USER_A / SITE_PASS_A / LABEL_A(/ _B)  予約サイトの利用者番号・パスワード・呼び名
+//   (_B / _C は「せってい」の追加枠で名義を選んだ枠を取るときだけ使う。2026-12-15)
 //   VNC_PASSWORD            x11vnc のパスワード(entrypoint が生成して渡す)
 //   DISPLAY, SCREEN_W, SCREEN_H, PORT
 //   PROFILE_LOCAL=1         ブラウザプロファイル(Cookie 等)を docker volume に持ち越す
@@ -165,7 +166,7 @@ const morningDigest =
     : null;
 
 function credentialsFor(person: unknown): { userId: string | undefined; password: string | undefined; label: string } {
-  const p = person === 'B' ? 'B' : 'A';
+  const p = person === 'B' || person === 'C' ? person : 'A'; // C は「せってい」の追加枠で名義を選んだ枠だけ(2026-12-15)
   return {
     userId: process.env[`SITE_USER_${p}`],
     password: process.env[`SITE_PASS_${p}`],
@@ -370,7 +371,7 @@ async function runReserve(s: Session, extra: Pick<ReserveOptions, 'reservationLi
     autoRunner?.noteBooked(payload.person === 'B' ? 'B' : 'A', { date: payload.date, start: `${String(Number(payload.startHour)).padStart(2, '0')}:00`, park: payload.park });
     // 手で取れた日の「追加枠」も全部消す(同じ日は 1 件取れたら残りは取らない。2026-11-03。自動予約は auto-runner が同じことをする)
     if (WORKER_URL && SECRET) {
-      dropAllowedSlots(WORKER_URL, SECRET, [{ date: payload.date }]).catch((e: unknown) => log(`追加枠の削除を Worker に頼めませんでした: ${errorMessage(e)}`));
+      dropAllowedSlots(WORKER_URL, SECRET, [{ date: payload.date, person: payload.person === 'B' ? 'B' : 'A' }]).catch((e: unknown) => log(`追加枠の削除を Worker に頼めませんでした: ${errorMessage(e)}`));
     }
   }
   // 手動の結果は LINE にも送る(ボタンを押した本人以外にも分かるように)。自動予約のカードは auto-runner が送る

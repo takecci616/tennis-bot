@@ -44,6 +44,7 @@ export interface Env {
   SITE_USER_B?: string;
   SITE_PASS_B?: string;
   LABEL_B?: string;
+  LABEL_C?: string; // C の呼び名(追加枠の名義の表示だけ。C の利用者情報は Pi の .env だけに置く。2026-12-15)
   // テニスベア
   TB_EMAIL_A?: string;
   TB_PASS_A?: string;
@@ -65,6 +66,8 @@ export interface Env {
 
 // 予約者(平日 = B、土日祝 = A)
 export type Person = 'A' | 'B';
+// 追加枠で選べる名義(2026-12-15)。C は都のサイトで予約するだけ(利用者カード・カレンダー・テニスベア・取消は A・B のまま)
+export type AllowPerson = Person | 'C';
 
 // 進行状況のログの出力先
 export type Log = (msg: string) => void;

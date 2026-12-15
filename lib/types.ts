@@ -13,8 +13,8 @@ export interface Park {
   area?: string; // 都サイトの地域番号(施設一覧の選択肢。江東区 = 108)。全公園が同じ地域なら照会を地域でまとめて 1 本で取る(lib/scrape.ts)
 }
 
-// 予約者(平日 = B、土日祝 = A)
-export type Person = 'A' | 'B';
+// 予約者(2026-12-02 から普段は平日・土日祝とも A。B・C は「せってい」の追加枠で名義を選んだ枠だけ。2026-12-15)
+export type Person = 'A' | 'B' | 'C';
 
 // 照会間隔の時間帯 1 行(lib/config.ts の AUTO_BOOKING.POLL_SCHEDULE)
 export interface PollScheduleRow {
@@ -45,6 +45,7 @@ export interface SlotRef {
   time?: string | null; // "HH:MM-HH:MM"
   start?: string | null; // "HH:MM"
   startHour?: number | null;
+  person?: string | null; // 追加枠だけ: 予約する名義('A' | 'B' | 'C')。無ければ普段の名義(personFor。2026-12-15)
 }
 
 // その人の予定(都の予約一覧の行、またはテニスベアのイベント)
@@ -57,7 +58,7 @@ export interface Plan {
   facility?: string | null;
   source?: string | null; // 'tennisbear' ならテニスベアの予定
   label?: string | null; // 予約者の呼び名
-  person?: string | null; // 'A' | 'B'
+  person?: string | null; // 'A' | 'B' | 'C'
 }
 
 // 除外一覧(Worker の KV の形)。allowSlots = 「せってい」の追加枠
@@ -72,6 +73,7 @@ export interface NormalizedExclusions {
   dates: Set<string>;
   slots: Set<string>;
   allowSlots: Set<string>;
+  allowPersons: Map<string, Person>; // 追加枠の枠キー → 予約する名義(名義を選んだ枠だけ。2026-12-15)
 }
 
 // Worker の GET /auto/state の応答
@@ -112,6 +114,7 @@ export interface Classification {
   kind: SlotKind;
   reason: string;
   allowed?: boolean; // true = 追加枠(1 日の上限・場所の判定を掛けない)
+  person?: Person; // 追加枠で名義を選んだ枠だけ: 予約する名義(2026-12-15)
 }
 
 // 予定との重なり・隣接(lib/auto-rules.ts の findPlaceConflict)
